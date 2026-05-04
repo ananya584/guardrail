@@ -783,14 +783,15 @@ func main() {
 
         mux := http.NewServeMux()
 
-        std := []func(http.HandlerFunc) http.HandlerFunc{
+        scanChain := []func(http.HandlerFunc) http.HandlerFunc{
+                authMiddleware,
                 securityHeaders,
                 loggingMiddleware,
                 rateLimitMiddleware,
         }
 
-        mux.HandleFunc("/scan", chain(handleScan, std...))
-        mux.HandleFunc("/scan/batch", chain(handleBatchScan, std...))
+        mux.HandleFunc("/scan", chain(handleScan, scanChain...))
+        mux.HandleFunc("/scan/batch", chain(handleBatchScan, scanChain...))
         mux.HandleFunc("/health", chain(handleHealth, securityHeaders, loggingMiddleware))
         mux.HandleFunc("/metrics", chain(handleMetrics, securityHeaders, loggingMiddleware))
         mux.HandleFunc("/patterns", chain(handlePatterns, securityHeaders, loggingMiddleware))
