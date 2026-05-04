@@ -1,0 +1,23 @@
+[package]
+name = "crypto-guard"
+version = "0.1.0"
+edition = "2021"
+description = "Quamin Guardrail - Cryptographic signing and verification module"
+
+[[bin]]
+name = "crypto-guard"
+path = "src/main.rs"
+
+[dependencies]
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+constant_time_eq = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
