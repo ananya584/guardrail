@@ -18,6 +18,8 @@ package main
 import (
         "crypto/hmac"
         "crypto/sha256"
+        "crypto/tls"
+        "crypto/x509"
         "encoding/hex"
         "encoding/json"
         "fmt"
@@ -478,7 +480,7 @@ var signingKey []byte
 func initSigningKey() {
         key := os.Getenv("SCANNER_HMAC_KEY")
         if key == "" {
-                key = "quamin-default-dev-key-change-in-production"
+                log.Fatal("[fatal] SCANNER_HMAC_KEY environment variable is required in production")
         }
         signingKey = []byte(key)
         log.Printf("[auth] HMAC key loaded (%d bytes)", len(signingKey))
@@ -744,6 +746,27 @@ func loggingMiddleware(next http.HandlerFunc) http.HandlerFunc {
         }
 }
 
+func scannerTLSConfig() (*tls.Config, error) {
+        cfg := &tls.Config{
+                MinVersion: tls.VersionTLS12,
+        }
+        caPath := strings.TrimSpace(os.Getenv("SCANNER_TLS_CLIENT_CA_FILE"))
+        if caPath == "" {
+                return cfg, nil
+        }
+        pemData, err := os.ReadFile(caPath)
+        if err != nil {
+                return nil, fmt.Errorf("read SCANNER_TLS_CLIENT_CA_FILE: %w", err)
+        }
+        pool := x509.NewCertPool()
+        if !pool.AppendCertsFromPEM(pemData) {
+                return nil, fmt.Errorf("SCANNER_TLS_CLIENT_CA_FILE: no certificates parsed")
+        }
+        cfg.ClientAuth = tls.RequireAndVerifyClientCert
+        cfg.ClientCAs = pool
+        return cfg, nil
+}
+
 func chain(h http.HandlerFunc, middlewares ...func(http.HandlerFunc) http.HandlerFunc) http.HandlerFunc {
         for i := len(middlewares) - 1; i >= 0; i-- {
                 h = middlewares[i](h)
@@ -802,6 +825,19 @@ func main() {
                 ReadTimeout:  15 * time.Second,
                 WriteTimeout: 15 * time.Second,
                 IdleTimeout:  60 * time.Second,
+        }
+
+        tlsCert := strings.TrimSpace(os.Getenv("SCANNER_TLS_CERT_FILE"))
+        tlsKey := strings.TrimSpace(os.Getenv("SCANNER_TLS_KEY_FILE"))
+        if tlsCert != "" && tlsKey != "" {
+                tlsCfg, err := scannerTLSConfig()
+                if err != nil {
+                        log.Fatalf("[fatal] TLS: %v", err)
+                }
+                srv.TLSConfig = tlsCfg
+                log.Printf("[boot] Listening with TLS on :%s (mtls=%v, dev_mode=%s)",
+                        port, tlsCfg.ClientAuth == tls.RequireAndVerifyClientCert, os.Getenv("SCANNER_DEV_MODE"))
+                log.Fatal(srv.ListenAndServeTLS(tlsCert, tlsKey))
         }
 
         log.Printf("[boot] Listening on :%s (dev_mode=%s)", port, os.Getenv("SCANNER_DEV_MODE"))

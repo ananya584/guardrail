@@ -1,6 +1,10 @@
 //! Quamin Rust Vault — internal HTTP service for encrypted secret storage (API keys, tokens).
 //! AES-256-GCM at rest with a 32-byte master key; SQLite persistence; Bearer service token auth.
 
+mod vault_tls;
+
+use vault_tls::maybe_vault_tls_config;
+
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use axum::{
@@ -356,7 +360,17 @@ async fn run_vault() -> Result<(), String> {
         .with_state(cfg);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    info!("Quamin Rust Vault listening on {}", addr);
+    let tls_cfg = maybe_vault_tls_config()?;
+    if let Some(config) = tls_cfg {
+        info!("Quamin Rust Vault listening with TLS on {}", addr);
+        axum_server::bind_rustls(addr, config)
+            .serve(app.into_make_service())
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    info!("Quamin Rust Vault listening (HTTP) on {}", addr);
     let listener = TcpListener::bind(addr).await.map_err(|e| e.to_string())?;
     axum::serve(listener, app).await.map_err(|e| e.to_string())?;
     Ok(())
