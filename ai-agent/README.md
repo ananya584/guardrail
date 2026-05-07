@@ -7,6 +7,8 @@ Autonomous discovery service that:
 3. Optionally writes ingest keys to the **Rust vault** (`PUT /v1/secrets/{id}`).
 4. Optionally **syncs gateway** providers/routes/virtual-keys when `GUARDRAIL_AGENT_GATEWAY_SYNC=true` (requires vault).
 
+Deployment-model guidance for where this agent should run is in [docs/DEPLOYMENT_MODELS.md](../../docs/DEPLOYMENT_MODELS.md).
+
 ## Required environment
 
 | Variable | Description |
@@ -38,3 +40,11 @@ pnpm dev
 ```
 
 This package **does not** mutate customer application source trees; it emits optional `.env.example` snippets only.
+
+## Production placement
+
+Recommended defaults:
+
+- **Quamin-hosted SaaS:** run the agent inside the customer environment with outbound HTTPS only to the Quamin API.
+- **Customer-dedicated cloud:** run the agent in the same VPC / cluster as the customer Guardrail deployment.
+- **On-prem / private cloud:** run the agent on a customer-controlled node or as a Kubernetes deployment; persist the state file if duplicate registration after restart is unacceptable.
