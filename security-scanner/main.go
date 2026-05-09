@@ -108,7 +108,7 @@ func (r *Registry) scan(content string) []Finding {
         r.mu.RLock()
         defer r.mu.RUnlock()
 
-        var findings []Finding
+	findings := make([]Finding, 0)
         seen := map[string]bool{}
 
         for _, p := range r.patterns {
