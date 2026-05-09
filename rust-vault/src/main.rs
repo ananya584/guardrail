@@ -117,9 +117,20 @@ fn decrypt_at_rest(key: &[u8; 32], nonce: &[u8], ciphertext: &[u8]) -> Result<Ve
         .map_err(|_| "decryption failed (wrong key or corrupt data)".into())
 }
 
+fn open_db(path: &std::path::Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA busy_timeout=5000;
+         PRAGMA synchronous=NORMAL;",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
 fn db_put(cfg: &AppConfig, id: &str, plaintext: &str) -> Result<(), String> {
     let (nonce, ct) = encrypt_at_rest(&cfg.master_key, plaintext.as_bytes())?;
-    let conn = Connection::open(&cfg.db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&cfg.db_path)?;
     init_schema(&conn).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -135,7 +146,7 @@ fn db_put(cfg: &AppConfig, id: &str, plaintext: &str) -> Result<(), String> {
 }
 
 fn db_get(cfg: &AppConfig, id: &str) -> Result<String, String> {
-    let conn = Connection::open(&cfg.db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&cfg.db_path)?;
     init_schema(&conn).map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT nonce, ciphertext FROM secrets WHERE id = ?1")
@@ -156,7 +167,7 @@ fn db_get(cfg: &AppConfig, id: &str) -> Result<String, String> {
 }
 
 fn db_delete(cfg: &AppConfig, id: &str) -> Result<bool, String> {
-    let conn = Connection::open(&cfg.db_path).map_err(|e| e.to_string())?;
+    let conn = open_db(&cfg.db_path)?;
     init_schema(&conn).map_err(|e| e.to_string())?;
     let n = conn
         .execute("DELETE FROM secrets WHERE id = ?1", params![id])
@@ -338,6 +349,11 @@ async fn run_vault() -> Result<(), String> {
         let c = cfg.clone();
         tokio::task::spawn_blocking(move || {
             let conn = Connection::open(&c.db_path)?;
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA busy_timeout=5000;
+                 PRAGMA synchronous=NORMAL;",
+            )?;
             init_schema(&conn)?;
             Ok::<_, rusqlite::Error>(())
         })
