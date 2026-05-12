@@ -1,0 +1,170 @@
+import numpy as np
+import json
+import os
+from typing import Any
+
+MODEL_PATH = os.path.join(os.path.dirname(__file__), "lstm_forecast_model.keras")
+SCALER_PATH = os.path.join(os.path.dirname(__file__), "forecast_scaler.json")
+
+FEATURE_COLS = [
+    "daily_token_count",
+    "daily_cost",
+    "model_count",
+    "provider_diversity",
+    "hour_of_day_sin",
+    "hour_of_day_cos",
+    "day_of_week_sin",
+    "day_of_week_cos",
+    "is_weekend",
+    "budget_utilization_pct",
+    "trend_velocity",
+    "growth_rate",
+    "avg_latency_ms",
+    "error_rate",
+    "alert_count",
+]
+
+SEQUENCE_LENGTH = 30
+
+
+class LSTMTimeSeriesForecaster:
+    def __init__(self) -> None:
+        self.model: Any = None
+        self.scaler: dict[str, Any] = {}
+        self._build_model()
+
+    def _build_model(self) -> None:
+        import tensorflow as tf
+        from tensorflow import keras
+
+        model = keras.Sequential([
+            keras.layers.Input(shape=(SEQUENCE_LENGTH, len(FEATURE_COLS))),
+            keras.layers.LSTM(64, return_sequences=True, dropout=0.2),
+            keras.layers.LSTM(32, dropout=0.2),
+            keras.layers.Dense(16, activation="relu"),
+            keras.layers.Dropout(0.15),
+            keras.layers.Dense(1, activation="linear"),
+        ])
+        model.compile(
+            optimizer=keras.optimizers.Adam(learning_rate=0.001),
+            loss="mse",
+            metrics=["mae"],
+        )
+        self.model = model
+
+    def preprocess(self, features: list[dict[str, float]]) -> np.ndarray:
+        df = np.array([[f.get(c, 0.0) for c in FEATURE_COLS] for f in features])
+        if self.scaler.get("mean"):
+            mean = np.array(self.scaler["mean"])
+            std = np.array(self.scaler["std"])
+            std[std == 0] = 1.0
+            df = (df - mean) / std
+        if len(df) < SEQUENCE_LENGTH:
+            pad = np.zeros((SEQUENCE_LENGTH - len(df), len(FEATURE_COLS)))
+            df = np.vstack([pad, df])
+        return df[-SEQUENCE_LENGTH:].reshape(1, SEQUENCE_LENGTH, len(FEATURE_COLS))
+
+    def predict(self, features: list[dict[str, float]]) -> float:
+        if self.model is None:
+            return 0.0
+        X = self.preprocess(features)
+        forecast = float(self.model.predict(X, verbose=0)[0][0])
+        return round(forecast, 4)
+
+    def train(self, data: list[dict[str, Any]]) -> dict[str, float]:
+        import tensorflow as tf
+
+        sequences = []
+        targets = []
+        for series in data:
+            events = series.get("events", [])
+            if len(events) < SEQUENCE_LENGTH:
+                continue
+            for i in range(len(events) - SEQUENCE_LENGTH):
+                seq = events[i:i + SEQUENCE_LENGTH]
+                target = events[i + SEQUENCE_LENGTH]
+                vectors = [[e.get(c, 0.0) for c in FEATURE_COLS] for e in seq]
+                sequences.append(vectors)
+                targets.append(target.get("daily_cost", 0.0))
+
+        if not sequences:
+            return {"trained": False, "samples": 0}
+
+        X = np.array(sequences, dtype=np.float32)
+        y = np.array(targets, dtype=np.float32)
+
+        mean = X.mean(axis=(0, 1)).tolist()
+        std = X.std(axis=(0, 1)).tolist()
+        self.scaler = {"mean": mean, "std": std}
+        with open(SCALER_PATH, "w") as f:
+            json.dump(self.scaler, f)
+
+        X_norm = (X - np.array(mean)) / (np.array(std) + 1e-8)
+
+        history = self.model.fit(
+            X_norm, y,
+            epochs=30,
+            batch_size=32,
+            validation_split=0.2,
+            verbose=0,
+        )
+
+        self.model.save(MODEL_PATH)
+        val_loss = float(history.history["val_loss"][-1]) if history.history.get("val_loss") else 0
+        val_mae = float(history.history.get("val_mae", [0])[-1]) if history.history.get("val_mae") else 0
+        return {
+            "trained": True,
+            "samples": len(sequences),
+            "epochs": 30,
+            "val_loss": round(val_loss, 4),
+            "val_mae": round(val_mae, 4),
+        }
+
+    def load(self) -> bool:
+        if os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH):
+            import tensorflow as tf
+            self.model = tf.keras.models.load_model(MODEL_PATH)
+            with open(SCALER_PATH) as f:
+                self.scaler = json.load(f)
+            return True
+        return False
+
+
+def compute_forecast_features(usage_data: dict) -> list[dict[str, float]]:
+    daily_records = usage_data.get("daily_records", []) or []
+    if not daily_records:
+        return [{}]
+
+    result = []
+    for record in daily_records:
+        total_tokens = record.get("total_tokens", 0)
+        cost = record.get("cost", 0)
+        model_count = record.get("model_count", 1)
+        provider_diversity = record.get("provider_diversity", 1)
+
+        import datetime
+        now = datetime.datetime.now()
+        features = {
+            "daily_token_count": float(total_tokens),
+            "daily_cost": float(cost),
+            "model_count": float(model_count),
+            "provider_diversity": float(provider_diversity),
+            "hour_of_day_sin": float(np.sin(2 * np.pi * now.hour / 24)),
+            "hour_of_day_cos": float(np.cos(2 * np.pi * now.hour / 24)),
+            "day_of_week_sin": float(np.sin(2 * np.pi * now.weekday() / 7)),
+            "day_of_week_cos": float(np.cos(2 * np.pi * now.weekday() / 7)),
+            "is_weekend": 1.0 if now.weekday() >= 5 else 0.0,
+            "budget_utilization_pct": float(record.get("budget_utilization_pct", 0)),
+            "trend_velocity": float(record.get("trend_velocity", 0)),
+            "growth_rate": float(record.get("growth_rate", 0)),
+            "avg_latency_ms": float(record.get("avg_latency_ms", 0)),
+            "error_rate": float(record.get("error_rate", 0)),
+            "alert_count": float(record.get("alert_count", 0)),
+        }
+        result.append(features)
+    return result
+
+
+forecaster = LSTMTimeSeriesForecaster()
+if not forecaster.load():
+    print("No pre-trained LSTM forecast model found. Using untrained model (will return 0 until trained).")
