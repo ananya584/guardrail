@@ -10,6 +10,7 @@ from typing import Any
 
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "lstm_model.keras")
 SCALER_PATH = os.path.join(os.path.dirname(__file__), "feature_scaler.json")
+METRICS_PATH = os.path.join(os.path.dirname(__file__), "training_metrics.json")
 
 FEATURE_COLS = [
     "request_rate",         # requests per minute
@@ -36,6 +37,7 @@ class LSTMAnomalyDetector:
     def __init__(self) -> None:
         self.model: Any = None
         self.scaler: dict[str, Any] = {}
+        self._cached_metrics: dict[str, Any] = {}
         self._build_model()
 
     def _build_model(self) -> None:
@@ -118,13 +120,19 @@ class LSTMAnomalyDetector:
         self.model.save(MODEL_PATH)
         val_acc = float(history.history["val_accuracy"][-1]) if history.history.get("val_accuracy") else 0
         val_auc = float(history.history.get("val_auc", [0])[-1]) if history.history.get("val_auc") else 0
-        return {
+        import datetime as dt
+        metrics = {
             "trained": True,
             "samples": len(sequences),
             "epochs": 20,
             "val_accuracy": round(val_acc, 4),
             "val_auc": round(val_auc, 4),
+            "trained_at": dt.datetime.utcnow().isoformat() + "Z",
         }
+        with open(METRICS_PATH, "w") as f:
+            json.dump(metrics, f)
+        self._cached_metrics = metrics
+        return metrics
 
     def load(self) -> bool:
         if os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH):
@@ -132,8 +140,20 @@ class LSTMAnomalyDetector:
             self.model = tf.keras.models.load_model(MODEL_PATH)
             with open(SCALER_PATH) as f:
                 self.scaler = json.load(f)
+            if os.path.exists(METRICS_PATH):
+                with open(METRICS_PATH) as f:
+                    self._cached_metrics = json.load(f)
             return True
         return False
+
+    def get_metrics(self) -> dict[str, Any]:
+        return self._cached_metrics or {
+            "trained": False,
+            "samples": 0,
+            "epochs": 0,
+            "val_accuracy": 0,
+            "val_auc": 0,
+        }
 
 
 def compute_features(session_data: dict) -> list[dict[str, float]]:
