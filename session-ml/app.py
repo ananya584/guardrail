@@ -10,15 +10,12 @@ from flask import Flask, request, jsonify
 from model import detector, compute_features, LSTMAnomalyDetector, FEATURE_COLS
 
 from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_features, LSTMTimeSeriesForecaster, FEATURE_COLS as COST_FEATURE_COLS
-from shield_model import detector as shield_detector, compute_shield_features, LSTMShieldDetector, FEATURE_COLS as SHIELD_FEATURE_COLS
 
 app = Flask(__name__)
 
 SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
     "default": detector,
 }
-
-SHIELD_CLASS_LABELS = ["allowed", "flagged", "blocked"]
 
 
 @app.route("/api/health", methods=["GET"])
@@ -181,53 +178,6 @@ def cost_forecast_info():
     })
 
 
-# ── Prompt Shield routes ──────────────────────────────────────────────
-SHIELD_MODELS: dict[str, LSTMShieldDetector] = {"default": shield_detector}
-
-
-@app.route("/api/prompt-shield/analyze", methods=["POST"])
-def shield_analyze():
-    data = request.get_json(silent=True) or {}
-    text = data.get("text", "")
-    if not text:
-        return jsonify({"error": "text field required"}), 400
-    mdl = SHIELD_MODELS.get(data.get("model", "default"), shield_detector)
-    features = compute_shield_features(text)
-    confidence, class_id = mdl.predict([features])
-    return jsonify({
-        "score": confidence,
-        "class_id": class_id,
-        "label": SHIELD_CLASS_LABELS[class_id] if class_id < len(SHIELD_CLASS_LABELS) else "unknown",
-        "features": features,
-        "model": data.get("model", "default"),
-    })
-
-
-@app.route("/api/prompt-shield/train", methods=["POST"])
-def shield_train():
-    data = request.get_json(silent=True) or {}
-    samples = data.get("samples", [])
-    if not samples:
-        return jsonify({"error": "samples array required"}), 400
-    name = data.get("model", "default")
-    if name not in SHIELD_MODELS:
-        mdl = LSTMShieldDetector()
-        SHIELD_MODELS[name] = mdl
-    else:
-        mdl = SHIELD_MODELS[name]
-    return jsonify(mdl.train(samples))
-
-
-@app.route("/api/prompt-shield/info", methods=["GET"])
-def shield_info():
-    return jsonify({
-        "model_loaded": shield_detector.model is not None,
-        "feature_count": len(SHIELD_FEATURE_COLS),
-        "sequence_length": 5,
-        "architecture": "LSTM(64)-LSTM(32)-Dense(16)-Dense(3)",
-        "activation": "softmax (output), relu (hidden)",
-        "class_labels": SHIELD_CLASS_LABELS,
-    })
 
 
 if __name__ == "__main__":

@@ -5,13 +5,20 @@ edition = "2021"
 description = "Internal secrets vault (AES-256-GCM + SQLite) for API keys and sensitive strings"
 
 [dependencies]
-aes-gcm = { version = "0.10", features = ["aes"] }
 axum = "0.8"
-axum-server = { version = "0.8", features = ["tls-rustls"] }
-constant_time_eq = "0.3"
-hex = "0.4"
-rand = "0.8"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+aes-gcm = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+hex = "0.4"
+constant_time_eq = "0.3"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rustls = "0.23"
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }

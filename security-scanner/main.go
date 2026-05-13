@@ -95,7 +95,7 @@ type Registry struct {
 var registry = &Registry{}
 
 func (r *Registry) add(id, category, severity, expr string) {
-        re := regexp.MustCompile(expr)
+        re := regexp.MustCompile(`(?i)` + expr)
         r.mu.Lock()
         r.patterns = append(r.patterns, Pattern{
                 ID: id, Category: category, Severity: severity, re: re,
@@ -104,15 +104,14 @@ func (r *Registry) add(id, category, severity, expr string) {
 }
 
 func (r *Registry) scan(content string) []Finding {
-        lower := strings.ToLower(content)
         r.mu.RLock()
         defer r.mu.RUnlock()
 
-	findings := make([]Finding, 0)
+        findings := make([]Finding, 0)
         seen := map[string]bool{}
 
         for _, p := range r.patterns {
-                loc := p.re.FindStringIndex(lower)
+                loc := p.re.FindStringIndex(content)
                 if loc == nil {
                         continue
                 }
@@ -799,9 +798,12 @@ func main() {
                 port = "8085"
         }
 
-        // Dev mode: skip HMAC auth
-        if os.Getenv("SCANNER_DEV_MODE") == "" {
-                os.Setenv("SCANNER_DEV_MODE", "true") // default dev in this env
+        // Auth: HMAC required unless SCANNER_DEV_MODE=true is explicitly set
+        // Default is secure (auth required). Set SCANNER_DEV_MODE=true to disable HMAC.
+        if os.Getenv("SCANNER_DEV_MODE") != "true" {
+                log.Println("[boot] HMAC auth enabled (set SCANNER_DEV_MODE=true to disable)")
+        } else {
+                log.Println("[boot] ⚠ HMAC auth DISABLED — dev mode active")
         }
 
         mux := http.NewServeMux()

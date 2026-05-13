@@ -165,6 +165,15 @@ def compute_forecast_features(usage_data: dict) -> list[dict[str, float]]:
     return result
 
 
+SEED_SERIES = [
+    {"daily_records": [{"daily_token_count": 1000, "daily_cost": 0.05, "model_count": 2, "provider_diversity": 1, "hour_of_day_sin": 0.0, "hour_of_day_cos": 1.0, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "is_weekend": 0, "budget_utilization_pct": 10, "trend_velocity": 0, "growth_rate": 0.01, "avg_latency_ms": 500, "error_rate": 0, "alert_count": 0} for _ in range(40)], "cost": [0.05] * 40},
+    {"daily_records": [{"daily_token_count": 5000, "daily_cost": 0.25, "model_count": 3, "provider_diversity": 2, "hour_of_day_sin": 0.0, "hour_of_day_cos": 1.0, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "is_weekend": 0, "budget_utilization_pct": 30, "trend_velocity": 0.5, "growth_rate": 0.02, "avg_latency_ms": 600, "error_rate": 0.01, "alert_count": 1} for _ in range(40)], "cost": [0.25] * 40},
+    {"daily_records": [{"daily_token_count": 10000, "daily_cost": 0.50, "model_count": 4, "provider_diversity": 3, "hour_of_day_sin": 0.0, "hour_of_day_cos": 1.0, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "is_weekend": 0, "budget_utilization_pct": 50, "trend_velocity": 1.0, "growth_rate": 0.05, "avg_latency_ms": 700, "error_rate": 0.02, "alert_count": 2} for _ in range(40)], "cost": [0.50] * 40},
+]
+
+
 forecaster = LSTMTimeSeriesForecaster()
 if not forecaster.load():
-    print("No pre-trained LSTM forecast model found. Using untrained model (will return 0 until trained).")
+    print("No pre-trained LSTM forecast model found. Training on seed data...")
+    result = forecaster.train(SEED_SERIES)
+    print(f"Seed training complete: {json.dumps(result, indent=2)}")

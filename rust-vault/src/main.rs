@@ -15,9 +15,11 @@ use axum::{
     Json, Router,
 };
 use constant_time_eq::constant_time_eq;
+use r2d2::Pool;
+use r2d2_sqlite::SqliteConnectionManager;
 use rand::rngs::OsRng;
 use rand::RngCore;
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::env;
@@ -30,9 +32,13 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Clone)]
 struct AppConfig {
-    db_path: PathBuf,
+    db: Pool<SqliteConnectionManager>,
     master_key: [u8; 32],
     service_token: String,
+}
+
+fn get_db(cfg: &AppConfig) -> Result<rusqlite::Connection, String> {
+    cfg.db.get().map_err(|e| format!("db pool: {e}"))
 }
 
 fn load_master_key() -> Result<[u8; 32], String> {
@@ -117,21 +123,9 @@ fn decrypt_at_rest(key: &[u8; 32], nonce: &[u8], ciphertext: &[u8]) -> Result<Ve
         .map_err(|_| "decryption failed (wrong key or corrupt data)".into())
 }
 
-fn open_db(path: &std::path::Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA busy_timeout=5000;
-         PRAGMA synchronous=NORMAL;",
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(conn)
-}
-
 fn db_put(cfg: &AppConfig, id: &str, plaintext: &str) -> Result<(), String> {
     let (nonce, ct) = encrypt_at_rest(&cfg.master_key, plaintext.as_bytes())?;
-    let conn = open_db(&cfg.db_path)?;
-    init_schema(&conn).map_err(|e| e.to_string())?;
+    let conn = get_db(cfg)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -146,8 +140,7 @@ fn db_put(cfg: &AppConfig, id: &str, plaintext: &str) -> Result<(), String> {
 }
 
 fn db_get(cfg: &AppConfig, id: &str) -> Result<String, String> {
-    let conn = open_db(&cfg.db_path)?;
-    init_schema(&conn).map_err(|e| e.to_string())?;
+    let conn = get_db(cfg)?;
     let mut stmt = conn
         .prepare("SELECT nonce, ciphertext FROM secrets WHERE id = ?1")
         .map_err(|e| e.to_string())?;
@@ -167,8 +160,7 @@ fn db_get(cfg: &AppConfig, id: &str) -> Result<String, String> {
 }
 
 fn db_delete(cfg: &AppConfig, id: &str) -> Result<bool, String> {
-    let conn = open_db(&cfg.db_path)?;
-    init_schema(&conn).map_err(|e| e.to_string())?;
+    let conn = get_db(cfg)?;
     let n = conn
         .execute("DELETE FROM secrets WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
@@ -338,29 +330,29 @@ async fn run_vault() -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
+    let manager = SqliteConnectionManager::file(&db_path);
+    let pool = Pool::builder()
+        .max_size(8)
+        .build(manager)
+        .map_err(|e| format!("db pool: {e}"))?;
+
+    // Init schema
+    {
+        let conn = pool.get().map_err(|e| format!("db init: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA synchronous=NORMAL;",
+        )
+        .map_err(|e| e.to_string())?;
+        init_schema(&conn).map_err(|e| e.to_string())?;
+    }
+
     let cfg = Arc::new(AppConfig {
-        db_path,
+        db: pool,
         master_key,
         service_token,
     });
-
-    // Touch schema
-    {
-        let c = cfg.clone();
-        tokio::task::spawn_blocking(move || {
-            let conn = Connection::open(&c.db_path)?;
-            conn.execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 PRAGMA busy_timeout=5000;
-                 PRAGMA synchronous=NORMAL;",
-            )?;
-            init_schema(&conn)?;
-            Ok::<_, rusqlite::Error>(())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e: rusqlite::Error| e.to_string())?;
-    }
 
     let port: u16 = env::var("VAULT_PORT")
         .ok()
