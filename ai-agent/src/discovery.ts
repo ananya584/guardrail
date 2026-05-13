@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -86,8 +86,8 @@ const PKG_HINTS: Array<{
 ];
 
 // Enhanced code patterns for detecting LLM usage in source code
-const CODE_PATTERNS = [
-  { pattern: /new\s+OpenAI\s*\(/i, type: "openai-agent" as TargetSystemType, confidence: 0.9 },
+const CODE_PATTERNS: { pattern: RegExp; type: TargetSystemType; confidence: number }[] = [
+  { pattern: /new\s+OpenAI\s*\(/i, type: "openai-agent", confidence: 0.9 },
   { pattern: /ChatOpenAI\s*[({]/i, type: "langchain", confidence: 0.85 },
   { pattern: /Anthropic\s*[({]/i, type: "anthropic-agent", confidence: 0.9 },
   { pattern: /ChatAnthropic\s*[({]/i, type: "langchain", confidence: 0.85 },

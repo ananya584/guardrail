@@ -13,28 +13,27 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { loadEnv, discoveryRoots } from "./env.js";
+import type { TargetSystemType } from "./discovery-v2.js";
 import {
   mergeDiscovery,
   fingerprintForSignals,
   calculateAggregateConfidence,
   shouldRegister,
-  type DiscoveredSignal,
 } from "./discovery-v2.js";
 import { loadState, saveState } from "./state-file.js";
 import {
   listTargetSystems,
   createTargetSystem,
-  type TargetSystemRow,
 } from "./api-client-v2.js";
 import { vaultPutPlaintext } from "./vault.js";
 import { syncGatewayFromEnvironment } from "./gateway-sync.js";
-import * as metrics from "./metrics-v2.js";
-import { checkRateLimit, validateURL } from "./security.js";
+import * as metrics from "./metrics.js";
+import { checkRateLimit } from "./security.js";
 import { getCacheStats } from "./api-client-v2.js";
 
 const CONFIDENCE_THRESHOLD = 0.6;
 
-function log(level: string, msg: string, extra?: Record<string, unknown>): void {
+export function log(level: string, msg: string, extra?: Record<string, unknown>): void {
   const envLevel = process.env.LOG_LEVEL ?? "info";
   const order = { debug: 0, info: 1, warn: 2, error: 3 };
   if ((order[level as keyof typeof order] ?? 1) < (order[envLevel as keyof typeof order] ?? 1)) return;
@@ -135,12 +134,12 @@ async function oneCycle(): Promise<void> {
     typeVotes.set(s.suggestedType, count + s.confidence);
   }
 
-  let bestType = signals[0]!.suggestedType;
+  let bestType: TargetSystemType = signals[0]!.suggestedType;
   let bestScore = 0;
   for (const [type, score] of typeVotes) {
     if (score > bestScore) {
       bestScore = score;
-      bestType = type;
+      bestType = type as TargetSystemType;
     }
   }
 

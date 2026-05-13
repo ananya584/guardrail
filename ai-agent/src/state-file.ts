@@ -12,6 +12,7 @@ export type AgentState = {
       name: string;
       vaultSecretId?: string;
       createdAt: string;
+      confidence?: number;
     }
   >;
 };
