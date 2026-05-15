@@ -64,12 +64,15 @@ type Finding struct {
 }
 
 type ScanResult struct {
-        Safe        bool      `json:"safe"`
-        Score       float64   `json:"score"`
-        Findings    []Finding `json:"findings"`
-        Action      string    `json:"action"` // allow | warn | block | redact
-        ScanTimeMs  int64     `json:"scanTimeMs"`
-        Redacted    string    `json:"redacted,omitempty"`
+	Safe        bool      `json:"safe"`
+	Score       float64   `json:"score"`
+	Findings    []Finding `json:"findings"`
+	Action      string    `json:"action"` // allow | warn | block | redact
+	ScanTimeMs  int64     `json:"scanTimeMs"`
+	Redacted    string    `json:"redacted,omitempty"`
+	MLScore     float64   `json:"mlScore,omitempty"`
+	MLThreat    bool      `json:"mlThreat,omitempty"`
+	MLLabel     string    `json:"mlLabel,omitempty"`
 }
 
 // ─────────────────────────────────────────────
@@ -563,35 +566,68 @@ func handleScan(w http.ResponseWriter, req *http.Request) {
                 return
         }
 
-        start := time.Now()
-        findings := registry.scan(sr.Content)
-        if sr.Context != "" {
-                ctxFindings := registry.scan(sr.Context)
-                findings = append(findings, ctxFindings...)
-        }
+	start := time.Now()
+	findings := registry.scan(sr.Content)
+	if sr.Context != "" {
+		ctxFindings := registry.scan(sr.Context)
+		findings = append(findings, ctxFindings...)
+	}
 
-        score := computeScore(findings)
-        action := determineAction(findings, score)
+	mlResult, mlErr := mlClient.detect(sr.Content)
+	if mlErr != nil {
+		log.Printf("[ml] detection failed: %v", mlErr)
+	}
+	var mlScore float64
+	var mlThreat bool
+	var mlLabel string
+	if mlResult != nil {
+		mlScore = mlResult.Score
+		mlThreat = mlResult.ClassID >= 1
+		mlLabel = mlResult.Label
+		if mlThreat {
+			severity := mlScoreToString(mlScore)
+			if mlResult.ClassID == 2 {
+				severity = "critical"
+			}
+			findings = append(findings, Finding{
+				PatternID: "ml-prompt-shield",
+				Category:  "ML_THREAT",
+				Severity:  severity,
+				Match:     fmt.Sprintf("[ML:LSTM] %s (score=%.2f)", mlLabel, mlScore),
+				Offset:    0,
+			})
+		}
+	}
 
-        result := ScanResult{
-                Safe:       len(findings) == 0,
-                Score:      score,
-                Findings:   findings,
-                Action:     action,
-                ScanTimeMs: time.Since(start).Milliseconds(),
-        }
+	combinedScore, _ := computeMLAdjustedScore(findings, mlScore)
+	action := determineAction(findings, combinedScore)
 
-        if action == "redact" {
-                result.Redacted = redactPII(sr.Content)
-        }
+	if action == "allow" && mlThreat && mlScore > 0.5 {
+		action = "warn"
+	}
 
-        totalScans.Add(1)
-        totalFindings.Add(int64(len(findings)))
-        if action == "block" || action == "redact" {
-                totalBlocked.Add(1)
-        }
+	result := ScanResult{
+		Safe:       len(findings) == 0 && !mlThreat,
+		Score:      combinedScore,
+		Findings:   findings,
+		Action:     action,
+		ScanTimeMs: time.Since(start).Milliseconds(),
+		MLScore:    mlScore,
+		MLThreat:   mlThreat,
+		MLLabel:    mlLabel,
+	}
 
-        writeJSON(w, http.StatusOK, result)
+	if action == "redact" {
+		result.Redacted = redactPII(sr.Content)
+	}
+
+	totalScans.Add(1)
+	totalFindings.Add(int64(len(findings)))
+	if action == "block" || action == "redact" {
+		totalBlocked.Add(1)
+	}
+
+	writeJSON(w, http.StatusOK, result)
 }
 
 func handleBatchScan(w http.ResponseWriter, req *http.Request) {
@@ -618,14 +654,48 @@ func handleBatchScan(w http.ResponseWriter, req *http.Request) {
                         defer wg.Done()
                         start := time.Now()
                         findings := registry.scan(sr.Content)
-                        score := computeScore(findings)
-                        action := determineAction(findings, score)
+
+                        mlResult, mlErr := mlClient.detect(sr.Content)
+                        var mlScore float64
+                        var mlThreat bool
+                        var mlLabel string
+                        if mlErr == nil && mlResult != nil {
+                                mlScore = mlResult.Score
+                                mlThreat = mlResult.ClassID >= 1
+                                mlLabel = mlResult.Label
+                                if mlThreat {
+                                        severity := mlScoreToString(mlScore)
+                                        if mlResult.ClassID == 2 {
+                                                severity = "critical"
+                                        }
+                                        findings = append(findings, Finding{
+                                                PatternID: "ml-prompt-shield",
+                                                Category:  "ML_THREAT",
+                                                Severity:  severity,
+                                                Match:     fmt.Sprintf("[ML:LSTM] %s (score=%.2f)", mlLabel, mlScore),
+                                                Offset:    0,
+                                        })
+                                }
+                        } else if mlErr != nil {
+                                log.Printf("[ml] batch detection failed: %v", mlErr)
+                        }
+
+                        combinedScore, _ := computeMLAdjustedScore(findings, mlScore)
+                        action := determineAction(findings, combinedScore)
+
+                        if action == "allow" && mlThreat && mlScore > 0.5 {
+                                action = "warn"
+                        }
+
                         results[idx] = ScanResult{
-                                Safe:       len(findings) == 0,
-                                Score:      score,
+                                Safe:       len(findings) == 0 && !mlThreat,
+                                Score:      combinedScore,
                                 Findings:   findings,
                                 Action:     action,
                                 ScanTimeMs: time.Since(start).Milliseconds(),
+                                MLScore:    mlScore,
+                                MLThreat:   mlThreat,
+                                MLLabel:    mlLabel,
                         }
                         if action == "redact" {
                                 results[idx].Redacted = redactPII(sr.Content)
@@ -642,11 +712,12 @@ func handleHealth(w http.ResponseWriter, req *http.Request) {
         n := len(registry.patterns)
         registry.mu.RUnlock()
 
-        writeJSON(w, http.StatusOK, map[string]any{
-                "status":        "ok",
-                "patternCount":  n,
-                "uptimeSeconds": int(time.Since(startTime).Seconds()),
-        })
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"patternCount":  n,
+		"uptimeSeconds": int(time.Since(startTime).Seconds()),
+		"mlEnabled":     mlClient != nil && mlClient.enabled,
+	})
 }
 
 func handleMetrics(w http.ResponseWriter, req *http.Request) {
@@ -788,10 +859,12 @@ func main() {
         registerInjectionPatterns()
         registerSafetyPatterns()
 
-        registry.mu.RLock()
-        total := len(registry.patterns)
-        registry.mu.RUnlock()
-        log.Printf("[boot] Loaded %d threat patterns", total)
+	registry.mu.RLock()
+	total := len(registry.patterns)
+	registry.mu.RUnlock()
+	log.Printf("[boot] Loaded %d threat patterns", total)
+
+	initMLClient()
 
         port := os.Getenv("SCANNER_PORT")
         if port == "" {

@@ -2,11 +2,11 @@ import os
 import json
 from flask import Flask, request, jsonify
 
-from model import detector, compute_shield_features, LSTMShieldDetector, FEATURE_COLS
+from model import detector, compute_shield_features, ShieldDetector, FEATURE_COLS
 
 app = Flask(__name__)
 
-SUPPORTED_MODELS: dict[str, LSTMShieldDetector] = {
+SUPPORTED_MODELS: dict[str, ShieldDetector] = {
     "default": detector,
 }
 
@@ -53,7 +53,7 @@ def train():
 
     model_name = data.get("model", "default")
     if model_name not in SUPPORTED_MODELS:
-        mdl = LSTMShieldDetector()
+        mdl = ShieldDetector()
         SUPPORTED_MODELS[model_name] = mdl
     else:
         mdl = SUPPORTED_MODELS[model_name]
@@ -66,8 +66,7 @@ def train():
 def feature_schema():
     return jsonify({
         "features": FEATURE_COLS,
-        "sequence_length": 5,
-        "description": "Prompt text features for LSTM injection detection",
+        "description": "Prompt text features for ML injection detection",
     })
 
 
@@ -77,7 +76,7 @@ def model_info():
         "model_loaded": detector.model is not None,
         "feature_count": len(FEATURE_COLS),
         "sequence_length": 5,
-        "architecture": "LSTM(64)-LSTM(32)-Dense(16)-Dense(3)",
+        "architecture": "Dense(64)-BN-Drop-Dense(32)-Drop-Dense(16)-Dense(3)",
         "activation": "softmax (output), relu (hidden)",
         "supported_models": list(SUPPORTED_MODELS.keys()),
         "class_labels": CLASS_LABELS,
