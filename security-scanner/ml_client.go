@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -36,10 +38,48 @@ func initMLClient() {
 		url = "http://localhost:8097"
 	}
 	enabled := os.Getenv("PROMPT_SHIELD_ENABLED") != "false"
+
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+
+	// If using HTTPS, load CA cert for internal TLS verification
+	if strings.HasPrefix(url, "https://") {
+		caPath := os.Getenv("ML_CA_CERT_FILE")
+		if caPath != "" {
+			caCert, err := os.ReadFile(caPath)
+			if err == nil {
+				caPool := x509.NewCertPool()
+				if caPool.AppendCertsFromPEM(caCert) {
+					transport.TLSClientConfig.RootCAs = caPool
+					log.Printf("[ml] Internal CA loaded from %s", caPath)
+				}
+			}
+		}
+		// Also load client cert for mTLS if configured
+		certFile := os.Getenv("ML_CLIENT_CERT_FILE")
+		keyFile := os.Getenv("ML_CLIENT_KEY_FILE")
+		if certFile != "" && keyFile != "" {
+			cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err == nil {
+				transport.TLSClientConfig.Certificates = []tls.Certificate{cert}
+				log.Println("[ml] mTLS client cert loaded")
+			}
+		}
+		// Allow overriding InsecureSkipVerify (not recommended in production)
+		if os.Getenv("ML_TLS_INSECURE") == "true" {
+			transport.TLSClientConfig.InsecureSkipVerify = true
+			log.Println("[ml] ⚠ TLS verify disabled (ML_TLS_INSECURE=true)")
+		}
+	}
+
 	mlClient = &mlDetectorClient{
 		baseURL: url,
 		httpClient: &http.Client{
-			Timeout: 2 * time.Second,
+			Timeout:   2 * time.Second,
+			Transport: transport,
 		},
 		enabled: enabled,
 	}

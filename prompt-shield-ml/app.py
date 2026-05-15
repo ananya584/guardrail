@@ -85,4 +85,16 @@ def model_info():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PROMPT_SHIELD_ML_PORT", "8097"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    tls_cert = os.environ.get("TLS_CERT_FILE", "")
+    tls_key = os.environ.get("TLS_KEY_FILE", "")
+    if tls_cert and tls_key:
+        # Verify files exist before starting
+        if os.path.isfile(tls_cert) and os.path.isfile(tls_key):
+            print(f"[tls] Starting with TLS (cert={tls_cert})")
+            app.run(host="0.0.0.0", port=port, debug=False, ssl_context=(tls_cert, tls_key))
+        else:
+            print(f"[tls] TLS files not found — falling back to HTTP")
+            app.run(host="0.0.0.0", port=port, debug=False)
+    else:
+        print(f"[boot] Starting ML server on port {port} (HTTP)")
+        app.run(host="0.0.0.0", port=port, debug=False)
