@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /scanner .
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tesseract-ocr tesseract-ocr-eng poppler-utils && \
+RUN apk add --no-cache ca-certificates tesseract-ocr poppler-utils && \
     adduser -D -H -u 65532 scanner
 USER scanner
 COPY --from=build /scanner /scanner
