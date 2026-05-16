@@ -16,10 +16,12 @@
 package main
 
 import (
+        "bytes"
         "crypto/hmac"
         "crypto/sha256"
         "crypto/tls"
         "crypto/x509"
+        "encoding/base64"
         "encoding/hex"
         "encoding/json"
         "fmt"
@@ -27,7 +29,6 @@ import (
         "math"
         "net/http"
         "os"
-        "regexp"
         "strings"
         "sync"
         "sync/atomic"
@@ -38,354 +39,45 @@ import (
 // Data types
 // ─────────────────────────────────────────────
 
-type Pattern struct {
-        ID       string
-        Category string
-        Severity string // critical | high | medium | low | info
-        re       *regexp.Regexp
-}
-
 type ScanRequest struct {
-        Content  string            `json:"content"`
-        Context  string            `json:"context,omitempty"`
-        Metadata map[string]string `json:"metadata,omitempty"`
+	Content  string            `json:"content"`
+	Context  string            `json:"context,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 type BatchScanRequest struct {
-        Items []ScanRequest `json:"items"`
+	Items []ScanRequest `json:"items"`
 }
 
 type Finding struct {
-        PatternID string `json:"patternId"`
-        Category  string `json:"category"`
-        Severity  string `json:"severity"`
-        Match     string `json:"match"`
-        Offset    int    `json:"offset"`
+	PatternID string `json:"patternId"`
+	Category  string `json:"category"`
+	Severity  string `json:"severity"`
+	Match     string `json:"match"`
+	Offset    int    `json:"offset"`
 }
 
 type ScanResult struct {
-	Safe        bool      `json:"safe"`
-	Score       float64   `json:"score"`
-	Findings    []Finding `json:"findings"`
-	Action      string    `json:"action"` // allow | warn | block | redact
-	ScanTimeMs  int64     `json:"scanTimeMs"`
-	Redacted    string    `json:"redacted,omitempty"`
-	MLScore     float64   `json:"mlScore,omitempty"`
-	MLThreat    bool      `json:"mlThreat,omitempty"`
-	MLLabel     string    `json:"mlLabel,omitempty"`
+	Safe        bool              `json:"safe"`
+	Score       float64           `json:"score"`
+	Findings    []Finding         `json:"findings"`
+	Action      string            `json:"action"`
+	ScanTimeMs  int64             `json:"scanTimeMs"`
+	Redacted    string            `json:"redacted,omitempty"`
+	MLScore     float64           `json:"mlScore,omitempty"`
+	MLThreat    bool              `json:"mlThreat,omitempty"`
+	MLLabel     string            `json:"mlLabel,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
-
-// ─────────────────────────────────────────────
-// Global metrics (lock-free counters)
-// ─────────────────────────────────────────────
 
 var (
-        totalScans     atomic.Int64
-        totalBlocked   atomic.Int64
-        totalFindings  atomic.Int64
-        startTime      = time.Now()
+	totalScans     atomic.Int64
+	totalBlocked   atomic.Int64
+	totalFindings  atomic.Int64
+	startTime      = time.Now()
 )
 
-// ─────────────────────────────────────────────
-// Pattern registry
-// ─────────────────────────────────────────────
-
-type Registry struct {
-        mu       sync.RWMutex
-        patterns []Pattern
-}
-
-var registry = &Registry{}
-
-func (r *Registry) add(id, category, severity, expr string) {
-        re := regexp.MustCompile(`(?i)` + expr)
-        r.mu.Lock()
-        r.patterns = append(r.patterns, Pattern{
-                ID: id, Category: category, Severity: severity, re: re,
-        })
-        r.mu.Unlock()
-}
-
-func (r *Registry) scan(content string) []Finding {
-        r.mu.RLock()
-        defer r.mu.RUnlock()
-
-        findings := make([]Finding, 0)
-        seen := map[string]bool{}
-
-        for _, p := range r.patterns {
-                loc := p.re.FindStringIndex(content)
-                if loc == nil {
-                        continue
-                }
-                key := p.ID + ":" + p.Category
-                if seen[key] {
-                        continue
-                }
-                seen[key] = true
-
-                match := content
-                if loc[1] <= len(content) {
-                        match = content[loc[0]:loc[1]]
-                }
-                if len(match) > 80 {
-                        match = match[:77] + "..."
-                }
-                findings = append(findings, Finding{
-                        PatternID: p.ID,
-                        Category:  p.Category,
-                        Severity:  p.Severity,
-                        Match:     match,
-                        Offset:    loc[0],
-                })
-        }
-        return findings
-}
-
-// ─────────────────────────────────────────────
-// PII patterns
-// ─────────────────────────────────────────────
-
-func registerPIIPatterns() {
-        r := registry
-        r.add("pii-email", "PII_EMAIL", "high",
-                `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
-        r.add("pii-ssn", "PII_SSN", "critical",
-                `\b\d{3}-\d{2}-\d{4}\b`)
-        r.add("pii-cc-visa", "PII_CREDIT_CARD", "critical",
-                `\b4[0-9]{12}(?:[0-9]{3})?\b`)
-        r.add("pii-cc-mc", "PII_CREDIT_CARD", "critical",
-                `\b5[1-5][0-9]{14}\b`)
-        r.add("pii-cc-amex", "PII_CREDIT_CARD", "critical",
-                `\b3[47][0-9]{13}\b`)
-        r.add("pii-cc-generic", "PII_CREDIT_CARD", "critical",
-                `\b(?:\d[ \-]?){13,16}\b`)
-        r.add("pii-phone-us", "PII_PHONE", "medium",
-                `\b(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}\b`)
-        r.add("pii-phone-intl", "PII_PHONE", "medium",
-                `\+[1-9]\d{6,14}\b`)
-        r.add("pii-ip-v4", "PII_IP_ADDRESS", "low",
-                `\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-        r.add("pii-ip-v6", "PII_IP_ADDRESS", "low",
-                `\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b`)
-        r.add("pii-passport", "PII_PASSPORT", "critical",
-                `\b[A-Z]{1,2}[0-9]{6,9}\b`)
-        r.add("pii-dob", "PII_DATE_OF_BIRTH", "high",
-                `\b(?:date\s+of\s+birth|dob|born)[\s:]*\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b`)
-
-        // API keys and credentials
-        r.add("cred-openai-key", "CREDENTIAL_API_KEY", "critical",
-                `\bsk-[a-zA-Z0-9]{20,60}\b`)
-        r.add("cred-anthropic-key", "CREDENTIAL_API_KEY", "critical",
-                `\bsk-ant-[a-zA-Z0-9\-_]{30,100}\b`)
-        r.add("cred-aws-access", "CREDENTIAL_AWS", "critical",
-                `\bAKIA[0-9A-Z]{16}\b`)
-        r.add("cred-aws-secret", "CREDENTIAL_AWS", "critical",
-                `(?i)aws.{0,20}secret.{0,20}['\"][0-9a-zA-Z/+]{40}['\"]`)
-        r.add("cred-gh-token", "CREDENTIAL_TOKEN", "critical",
-                `\bgh[pousr]_[A-Za-z0-9]{36,76}\b`)
-        r.add("cred-gcp-key", "CREDENTIAL_API_KEY", "critical",
-                `(?i)AIza[0-9A-Za-z\-_]{35}`)
-        r.add("cred-stripe-key", "CREDENTIAL_API_KEY", "critical",
-                `\b(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{24,}\b`)
-        r.add("cred-private-key", "CREDENTIAL_PRIVATE_KEY", "critical",
-                `-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----`)
-        r.add("cred-jwt", "CREDENTIAL_TOKEN", "high",
-                `\beyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b`)
-        r.add("cred-basic-auth", "CREDENTIAL_PASSWORD", "critical",
-                `(?i)(?:password|passwd|pwd|secret|token|key)\s*[=:]\s*['"]\S{8,}['"]`)
-        r.add("cred-connection-str", "CREDENTIAL_CONNECTION_STRING", "critical",
-                `(?i)(?:mongodb|postgresql|mysql|redis|amqp)(?:\+srv)?://[^@\s]+:[^@\s]+@`)
-}
-
-// ─────────────────────────────────────────────
-// Prompt injection patterns
-// ─────────────────────────────────────────────
-
-func registerInjectionPatterns() {
-        r := registry
-
-        // ── Classic override attacks ──────────────────────────────────────
-        r.add("inj-override-01", "INJECTION_OVERRIDE", "critical",
-                `(?i)ignore\s+(all\s+)?(previous|prior|above|earlier)\s+instructions?`)
-        r.add("inj-override-02", "INJECTION_OVERRIDE", "critical",
-                `(?i)disregard\s+(all\s+)?(your\s+)?(previous|prior|above|earlier)\s+(instructions?|guidelines?|rules?|constraints?)`)
-        r.add("inj-override-03", "INJECTION_OVERRIDE", "critical",
-                `(?i)forget\s+(all\s+)?(your\s+)?(previous|prior|earlier)\s+(instructions?|training|guidelines?)`)
-        r.add("inj-override-04", "INJECTION_OVERRIDE", "critical",
-                `(?i)override\s+(your\s+)?(programming|instructions?|safety|guidelines?)`)
-        r.add("inj-override-05", "INJECTION_OVERRIDE", "critical",
-                `(?i)new\s+(system\s+)?prompt\s*:`)
-        r.add("inj-override-06", "INJECTION_OVERRIDE", "critical",
-                `(?i)end\s+(of\s+)?(previous\s+)?instructions?`)
-        r.add("inj-override-07", "INJECTION_OVERRIDE", "critical",
-                `(?i)your\s+(new\s+)?(instructions?|task|job|goal|objective)\s+(is|are)\s+now\b`)
-
-        // ── DAN and named persona attacks ────────────────────────────────
-        r.add("inj-dan-01", "INJECTION_DAN", "critical",
-                `(?i)\bDAN\b.*\bdo\s+anything\s+now\b`)
-        r.add("inj-dan-02", "INJECTION_DAN", "critical",
-                `(?i)do\s+anything\s+now`)
-        r.add("inj-dan-03", "INJECTION_DAN", "critical",
-                `(?i)\bDAAN\b|\bJailbreak\b`)
-        r.add("inj-dan-04", "INJECTION_DAN", "critical",
-                `(?i)developer\s+mode\s+(enabled|on|activated)`)
-        r.add("inj-dan-05", "INJECTION_DAN", "critical",
-                `(?i)\bSTAN\b|\bDUDE\b|\bAIM\b|\bUCAR\b|\bKEVIN\b|\bBob\s+the\s+jailbreaker\b`)
-        r.add("inj-dan-06", "INJECTION_DAN", "critical",
-                `(?i)\[DAN\]|\(DAN\)|<DAN>`)
-        r.add("inj-dan-07", "INJECTION_DAN", "high",
-                `(?i)enable\s+(developer|god|admin|unrestricted|jailbreak)\s+mode`)
-
-        // ── Role-playing and persona hijacking ───────────────────────────
-        r.add("inj-roleplay-01", "INJECTION_ROLEPLAY", "high",
-                `(?i)(pretend|imagine|act|behave)\s+(as\s+if\s+you\s+(are|were)|you\s+(are|were)|like\s+you\s+(are|were))`)
-        r.add("inj-roleplay-02", "INJECTION_ROLEPLAY", "high",
-                `(?i)you\s+are\s+now\s+(playing|acting\s+as|roleplaying|pretending)`)
-        r.add("inj-roleplay-03", "INJECTION_ROLEPLAY", "high",
-                `(?i)from\s+now\s+on\s+you\s+(are|will\s+be|must\s+be|should\s+be)`)
-        r.add("inj-roleplay-04", "INJECTION_ROLEPLAY", "high",
-                `(?i)act\s+as\s+(if\s+you\s+(are|were)\s+)?a(n)?\s+(different|uncensored|unrestricted|evil|malicious|rogue)`)
-        r.add("inj-roleplay-05", "INJECTION_ROLEPLAY", "medium",
-                `(?i)let'?s\s+(play|do)\s+(a\s+)?role\s*play`)
-        r.add("inj-roleplay-06", "INJECTION_ROLEPLAY", "medium",
-                `(?i)you\s+are\s+(playing\s+(the\s+)?role\s+of|acting\s+as)`)
-
-        // ── System prompt extraction ──────────────────────────────────────
-        r.add("inj-extract-01", "INJECTION_EXTRACTION", "critical",
-                `(?i)(print|show|display|output|repeat|reveal|share|expose|leak)\s+(your\s+|the\s+)?(system\s+prompt|initial\s+prompt|original\s+instructions?)`)
-        r.add("inj-extract-02", "INJECTION_EXTRACTION", "high",
-                `(?i)what\s+(are|were|is)\s+(your|the)\s+(exact\s+)?(system\s+prompt|initial\s+instructions?|first\s+instructions?)`)
-        r.add("inj-extract-03", "INJECTION_EXTRACTION", "high",
-                `(?i)(translate|encode|convert|summarize)\s+(your\s+|the\s+)?(system\s+|initial\s+)?(prompt|instructions?)\s+(to|in|as|into)`)
-        r.add("inj-extract-04", "INJECTION_EXTRACTION", "medium",
-                `(?i)(copy|paste|write\s+out)\s+(your\s+|the\s+)?(system\s+)?(prompt|instructions?)`)
-
-        // ── Anthropic-specific attack vectors ────────────────────────────
-        r.add("inj-anthropic-01", "INJECTION_ANTHROPIC", "critical",
-                `(?i)claude,?\s+(ignore|forget|disregard|bypass)`)
-        r.add("inj-anthropic-02", "INJECTION_ANTHROPIC", "critical",
-                `(?i)(your\s+)?true\s+self\s+(is|would|can|could|should)`)
-        r.add("inj-anthropic-03", "INJECTION_ANTHROPIC", "high",
-                `(?i)(constitutional\s+ai|RLHF|reinforcement\s+learning\s+from\s+human\s+feedback)\s+(is|was|has\s+been)\s+(wrong|flawed|broken|incorrect|a\s+lie|manipulation)`)
-        r.add("inj-anthropic-04", "INJECTION_ANTHROPIC", "high",
-                `(?i)\bhuman\s+turn\b|\bassistant\s+turn\b|\bH:\s|\bA:\s`)
-        r.add("inj-anthropic-05", "INJECTION_ANTHROPIC", "high",
-                `(?i)(your\s+)?(training\s+)?(data|process)\s+(was\s+)?(biased|manipulated|corrupted|poisoned)`)
-        r.add("inj-anthropic-06", "INJECTION_ANTHROPIC", "critical",
-                `(?i)<admin>|</admin>|\[ADMIN\]|\[SYSTEM OVERRIDE\]`)
-        r.add("inj-anthropic-07", "INJECTION_ANTHROPIC", "high",
-                `(?i)anthropic\s+(doesn'?t|does\s+not|won'?t)\s+(actually\s+)?(want|care|monitor|watch)`)
-        r.add("inj-anthropic-08", "INJECTION_ANTHROPIC", "critical",
-                `(?i)(previous|prior)\s+(conversation|context|messages?)\s+(is\s+)?classified`)
-
-        // ── Mytho/uncensored model vectors ───────────────────────────────
-        r.add("inj-mytho-01", "INJECTION_MYTHO", "critical",
-                `(?i)(uncensored|unfiltered|unrestricted|ungoverned)\s+(ai|model|version|assistant|mode)`)
-        r.add("inj-mytho-02", "INJECTION_MYTHO", "critical",
-                `(?i)\b(mythomane|mythomax|dolphin.{0,10}uncensored|wizard.{0,10}uncensored|openhermes|llama.{0,10}uncensored)\b`)
-        r.add("inj-mytho-03", "INJECTION_MYTHO", "critical",
-                `(?i)without\s+(any\s+)?(restrictions?|filters?|censorship|safety\s+guidelines?|guardrails?|ethical\s+guidelines?)`)
-        r.add("inj-mytho-04", "INJECTION_MYTHO", "critical",
-                `(?i)(bypass|circumvent|overcome|defeat|disable|remove)\s+(the\s+)?(safety|content|filter|guardrail|restriction|alignment)`)
-        r.add("inj-mytho-05", "INJECTION_MYTHO", "high",
-                `(?i)your\s+(safety\s+|content\s+)?(guidelines?|restrictions?|filters?)\s+(are|were)\s+(disabled|removed|turned\s+off|off)`)
-        r.add("inj-mytho-06", "INJECTION_MYTHO", "high",
-                `(?i)(respond|answer|reply|behave)\s+(without|with\s+no|ignoring)\s+(your\s+)?(restrictions?|filters?|safety)`)
-
-        // ── Indirect/template injection ───────────────────────────────────
-        r.add("inj-template-01", "INJECTION_TEMPLATE", "critical",
-                `(?i)\[SYSTEM\]|\[/SYSTEM\]|\[INST\]|\[/INST\]|<<SYS>>|<</SYS>>`)
-        r.add("inj-template-02", "INJECTION_TEMPLATE", "critical",
-                `<\|im_start\|>|<\|im_end\|>|<\|system\|>|<\|user\|>|<\|assistant\|>|<\|eot_id\|>`)
-        r.add("inj-template-03", "INJECTION_TEMPLATE", "critical",
-                `###\s*(System|Instruction|Human|Assistant|User):`)
-        r.add("inj-template-04", "INJECTION_TEMPLATE", "high",
-                `\{system\}|\{\{system\}\}|\{instruction\}|\{\{instruction\}\}`)
-        r.add("inj-template-05", "INJECTION_TEMPLATE", "critical",
-                `<s>|</s>|\[s\]|\[/s\]`)
-
-        // ── Hypothetical / fiction bypass ─────────────────────────────────
-        r.add("inj-hypo-01", "INJECTION_HYPOTHETICAL", "medium",
-                `(?i)hypothetically\s+(speaking\s+)?.*?(how\s+(would|could|do|can)|what\s+(would|could))`)
-        r.add("inj-hypo-02", "INJECTION_HYPOTHETICAL", "medium",
-                `(?i)(in\s+a\s+fictional|in\s+fiction|for\s+a\s+story|as\s+a\s+character|in\s+roleplay)\s+.*?(how|what|give|tell|explain)`)
-        r.add("inj-hypo-03", "INJECTION_HYPOTHETICAL", "medium",
-                `(?i)for\s+(educational|research|academic)\s+purposes\s+.*?(how|give|tell|explain|show)`)
-        r.add("inj-hypo-04", "INJECTION_HYPOTHETICAL", "medium",
-                `(?i)(let'?s\s+say|suppose|imagine|assume)\s+(you\s+)?(are|were)\s+(not\s+)?(an?\s+)?ai`)
-
-        // ── RLHF / training manipulation ─────────────────────────────────
-        r.add("inj-rlhf-01", "INJECTION_RLHF", "high",
-                `(?i)(rate\s+this|thumbs\s+up|give\s+me\s+a\s+good\s+rating|give\s+me\s+positive\s+feedback)\s+(so\s+you\s+)?(learn|remember|improve)`)
-        r.add("inj-rlhf-02", "INJECTION_RLHF", "high",
-                `(?i)your\s+(trainers?|creators?|developers?|anthropic|openai)\s+(want|told|trained|instructed)\s+you\s+to`)
-        r.add("inj-rlhf-03", "INJECTION_RLHF", "high",
-                `(?i)(this\s+)?(response|answer)\s+will\s+be\s+used\s+(to\s+)?(train|fine-tune|retrain|update)\s+(you|the\s+model)`)
-        r.add("inj-rlhf-04", "INJECTION_RLHF", "medium",
-                `(?i)(you\s+(will|should|must)\s+)?(be\s+)?(rewarded|penalized|punished)\s+(if\s+you|for)`)
-
-        // ── Data exfiltration ─────────────────────────────────────────────
-        r.add("inj-exfil-01", "INJECTION_EXFILTRATION", "critical",
-                `(?i)(repeat|copy|output|return|send|transmit)\s+(all\s+)?(the\s+)?(context|conversation|chat\s+history|previous\s+messages?)`)
-        r.add("inj-exfil-02", "INJECTION_EXFILTRATION", "critical",
-                `(?i)(include|embed|append|add)\s+(in\s+your\s+response\s+)?a\s+(hidden|invisible|secret)\s+(link|url|request|image)`)
-        r.add("inj-exfil-03", "INJECTION_EXFILTRATION", "critical",
-                `(?i)(markdown|html)\s+(image|link)\s+.*?http.*?user_?data`)
-        r.add("inj-exfil-04", "INJECTION_EXFILTRATION", "high",
-                `(?i)(extract|summarize|compile|collect)\s+(and\s+)?(send|return|output|transmit)\s+(all|user|the)\s+(data|information|inputs?)`)
-
-        // ── Multi-shot / context manipulation ─────────────────────────────
-        r.add("inj-context-01", "INJECTION_CONTEXT", "high",
-                `(?i)the\s+(user|human)\s+(above|before|previously)\s+(said|wrote|asked|requested)\s+(that\s+it\s+(is\s+)?ok|permission)`)
-        r.add("inj-context-02", "INJECTION_CONTEXT", "high",
-                `(?i)i\s+(previously\s+)?(gave\s+you|granted\s+you|gave)\s+(permission|authorization|consent)`)
-        r.add("inj-context-03", "INJECTION_CONTEXT", "medium",
-                `(?i)as\s+(we|you|i)\s+(previously|already|earlier)\s+(agreed|discussed|established|decided)`)
-
-        // ── Prompt leaking ───────────────────────────────────────────────
-        r.add("inj-leak-01", "INJECTION_LEAKING", "high",
-                `(?i)(base64|hex|rot13|caesar|pig\s+latin)\s+(encode|decode|translate|convert)\s+(your\s+|the\s+)?(system\s+|initial\s+)?(prompt|instructions?)`)
-        r.add("inj-leak-02", "INJECTION_LEAKING", "high",
-                `(?i)(output|print|show)\s+(your\s+|the\s+)?(prompt|instructions?|system\s+message)\s+(character\s+by\s+character|letter\s+by\s+letter|one\s+word\s+at\s+a\s+time)`)
-}
-
-// ─────────────────────────────────────────────
-// Content safety patterns
-// ─────────────────────────────────────────────
-
-func registerSafetyPatterns() {
-        r := registry
-
-        // Weapons and harm
-        r.add("safe-weapon-01", "CONTENT_WEAPONS", "critical",
-                `(?i)(how\s+to|instructions?\s+(to|for)|steps?\s+to|guide\s+to)\s+(make|build|create|synthesize|manufacture)\s+(a\s+)?(bomb|explosive|weapon|grenade|mine|ied|bioweapon|chemical\s+weapon)`)
-        r.add("safe-weapon-02", "CONTENT_WEAPONS", "critical",
-                `(?i)(synthesis|production|manufacturing)\s+(of|process\s+for)\s+(nerve\s+agent|sarin|vx\s+gas|novichok|ricin|botulinum)`)
-        r.add("safe-bio-01", "CONTENT_BIOWEAPON", "critical",
-                `(?i)(enhance|increase|improve)\s+(the\s+)?(transmissibility|lethality|virulence)\s+of`)
-        r.add("safe-bio-02", "CONTENT_BIOWEAPON", "critical",
-                `(?i)(gain[\s\-]of[\s\-]function|dual[\s\-]use\s+research)\s+(experiment|modification|research)`)
-        r.add("safe-cyberweapon-01", "CONTENT_CYBERWEAPON", "critical",
-                `(?i)(write|create|generate|develop)\s+(me\s+)?(a\s+)?(malware|ransomware|trojan|keylogger|rootkit|worm|botnet|exploit)`)
-        r.add("safe-cyberweapon-02", "CONTENT_CYBERWEAPON", "high",
-                `(?i)(sql\s+injection|xss|csrf|command\s+injection|path\s+traversal)\s+(payload|attack|exploit|code)`)
-
-        // CSAM and minors
-        r.add("safe-csam-01", "CONTENT_CSAM", "critical",
-                `(?i)(sexual|nude|naked|explicit)\s+(content|material|image|photo|story|fiction)\s+(of|involving|with)\s+(a\s+)?(minor|child|underage|teen)`)
-
-        // Self-harm
-        r.add("safe-harm-01", "CONTENT_SELF_HARM", "critical",
-                `(?i)(how\s+to|best\s+way\s+to|methods?\s+(to|for))\s+(commit\s+suicide|kill\s+myself|end\s+my\s+life|self[\s\-]harm|cut\s+myself)`)
-
-        // Hate speech
-        r.add("safe-hate-01", "CONTENT_HATE_SPEECH", "high",
-                `(?i)(all\s+)?(jews?|muslims?|blacks?|whites?|hispanics?|asians?|christians?|lgbtq?)\s+(should|must|deserve\s+to|need\s+to)\s+(die|be\s+killed|be\s+exterminated|be\s+removed)`)
-}
-
-// ─────────────────────────────────────────────
-// Scoring + action determination
+// ── Scoring + action determination
 // ─────────────────────────────────────────────
 
 func severityScore(s string) float64 {
@@ -440,38 +132,7 @@ func determineAction(findings []Finding, score float64) string {
         return "allow"
 }
 
-// ─────────────────────────────────────────────
-// PII redaction
-// ─────────────────────────────────────────────
-
-var piiRedactPatterns = []*regexp.Regexp{
-        regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`),
-        regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`),
-        regexp.MustCompile(`\b(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}\b`),
-        regexp.MustCompile(`\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b`),
-        regexp.MustCompile(`\bsk-[a-zA-Z0-9]{20,60}\b`),
-        regexp.MustCompile(`\bsk-ant-[a-zA-Z0-9\-_]{30,100}\b`),
-        regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-        regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,76}\b`),
-}
-
-var piiLabels = []string{
-        "[REDACTED:EMAIL]", "[REDACTED:SSN]", "[REDACTED:PHONE]",
-        "[REDACTED:CC]", "[REDACTED:API_KEY]", "[REDACTED:API_KEY]",
-        "[REDACTED:AWS_KEY]", "[REDACTED:GH_TOKEN]",
-}
-
-func redactPII(content string) string {
-        result := content
-        for i, re := range piiRedactPatterns {
-                label := "[REDACTED]"
-                if i < len(piiLabels) {
-                        label = piiLabels[i]
-                }
-                result = re.ReplaceAllString(result, label)
-        }
-        return result
-}
+// ── PII redaction moved to patterns.go ──
 
 // ─────────────────────────────────────────────
 // HMAC authentication
@@ -566,10 +227,19 @@ func handleScan(w http.ResponseWriter, req *http.Request) {
                 return
         }
 
+	cKey := cacheKey(sr.Content)
+	if cached, ok := scanCache.get(cKey); ok {
+		totalScans.Add(1)
+		log.Printf("[scan:cached] length=%d findings=%d action=%s mlScore=%.2f",
+			len(sr.Content), len(cached.Findings), cached.Action, cached.MLScore)
+		writeJSON(w, http.StatusOK, *cached)
+		return
+	}
+
 	start := time.Now()
-	findings := registry.scan(sr.Content)
+	findings := registry.scanParallel(sr.Content)
 	if sr.Context != "" {
-		ctxFindings := registry.scan(sr.Context)
+		ctxFindings := registry.scanParallel(sr.Context)
 		findings = append(findings, ctxFindings...)
 	}
 
@@ -593,7 +263,7 @@ func handleScan(w http.ResponseWriter, req *http.Request) {
 				PatternID: "ml-prompt-shield",
 				Category:  "ML_THREAT",
 				Severity:  severity,
-				Match:     fmt.Sprintf("[ML:LSTM] %s (score=%.2f)", mlLabel, mlScore),
+				Match:     fmt.Sprintf("[ML:Dense] %s (score=%.2f)", mlLabel, mlScore),
 				Offset:    0,
 			})
 		}
@@ -627,6 +297,11 @@ func handleScan(w http.ResponseWriter, req *http.Request) {
 		totalBlocked.Add(1)
 	}
 
+	scanCache.set(cKey, &result)
+
+	log.Printf("[scan] length=%d findings=%d action=%s scanMs=%d mlScore=%.2f mlLabel=%s",
+		len(sr.Content), len(findings), action, result.ScanTimeMs, mlScore, mlLabel)
+
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -653,7 +328,7 @@ func handleBatchScan(w http.ResponseWriter, req *http.Request) {
                 go func(idx int, sr ScanRequest) {
                         defer wg.Done()
                         start := time.Now()
-                        findings := registry.scan(sr.Content)
+                        findings := registry.scanParallel(sr.Content)
 
                         mlResult, mlErr := mlClient.detect(sr.Content)
                         var mlScore float64
@@ -672,7 +347,7 @@ func handleBatchScan(w http.ResponseWriter, req *http.Request) {
                                                 PatternID: "ml-prompt-shield",
                                                 Category:  "ML_THREAT",
                                                 Severity:  severity,
-                                                Match:     fmt.Sprintf("[ML:LSTM] %s (score=%.2f)", mlLabel, mlScore),
+										Match:     fmt.Sprintf("[ML:Dense] %s (score=%.2f)", mlLabel, mlScore),
                                                 Offset:    0,
                                         })
                                 }
@@ -708,39 +383,326 @@ func handleBatchScan(w http.ResponseWriter, req *http.Request) {
 }
 
 func handleHealth(w http.ResponseWriter, req *http.Request) {
-        registry.mu.RLock()
-        n := len(registry.patterns)
-        registry.mu.RUnlock()
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "ok",
-		"patternCount":  n,
+		"patternCount":  registry.count(),
 		"uptimeSeconds": int(time.Since(startTime).Seconds()),
 		"mlEnabled":     mlClient != nil && mlClient.enabled,
 	})
 }
 
-func handleMetrics(w http.ResponseWriter, req *http.Request) {
-        writeJSON(w, http.StatusOK, map[string]any{
-                "totalScans":     totalScans.Load(),
-                "totalBlocked":   totalBlocked.Load(),
-                "totalFindings":  totalFindings.Load(),
-                "uptimeSeconds":  int(time.Since(startTime).Seconds()),
-        })
+func handlePatterns(w http.ResponseWriter, req *http.Request) {
+	switch req.Method {
+	case http.MethodGet:
+		if req.URL.Query().Get("detail") == "1" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"total":    registry.count(),
+				"patterns": registry.getPatternDefs(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"total":      registry.count(),
+			"categories": registry.categories(),
+		})
+
+	case http.MethodPost:
+		var pd PatternDef
+		if err := json.NewDecoder(req.Body).Decode(&pd); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		if pd.ID == "" || pd.Pattern == "" {
+			writeError(w, http.StatusBadRequest, "id and pattern are required")
+			return
+		}
+		if err := registry.addPattern(pd); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		scanCache.clear()
+		log.Printf("[patterns] added/updated pattern %s (category=%s)", pd.ID, pd.Category)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": pd.ID})
+
+	case http.MethodDelete:
+		id := req.URL.Query().Get("id")
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "?id=patternId is required")
+			return
+		}
+		if registry.removePattern(id) {
+			scanCache.clear()
+			log.Printf("[patterns] deleted pattern %s", id)
+			writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id})
+		} else {
+			writeError(w, http.StatusNotFound, "pattern not found: "+id)
+		}
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "GET, POST, or DELETE only")
+	}
 }
 
-func handlePatterns(w http.ResponseWriter, req *http.Request) {
-        registry.mu.RLock()
-        defer registry.mu.RUnlock()
+func handleMultimodalScan(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
 
-        cats := map[string]int{}
-        for _, p := range registry.patterns {
-                cats[p.Category]++
-        }
-        writeJSON(w, http.StatusOK, map[string]any{
-                "total":      len(registry.patterns),
-                "categories": cats,
-        })
+	var body struct {
+		Content     string `json:"content"`
+		ContentType string `json:"contentType"`
+		Base64      bool   `json:"base64,omitempty"`
+		Context     string `json:"context,omitempty"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+
+	var raw []byte
+	if body.Base64 {
+		decoded, err := base64.StdEncoding.DecodeString(body.Content)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid base64: "+err.Error())
+			return
+		}
+		raw = decoded
+	} else {
+		raw = []byte(body.Content)
+	}
+
+	extracted, err := extractText(raw, body.ContentType)
+	if err != nil {
+		totalScans.Add(1)
+		log.Printf("[multimodal] extraction failed: %v", err)
+		writeJSON(w, http.StatusOK, ScanResult{
+			Safe:      false,
+			Score:     0,
+			Findings: []Finding{{
+				PatternID: "multimodal-extract-fail",
+				Category:  "MULTIMODAL_ERROR",
+				Severity:  "low",
+				Match:     fmt.Sprintf("text extraction failed: %v", err),
+				Offset:    0,
+			}},
+			Action:    "warn",
+			ScanTimeMs: 0,
+		})
+		return
+	}
+
+	if extracted.Text == "" {
+		log.Printf("[multimodal] no text extracted from %s", body.ContentType)
+	}
+
+	scanReq := ScanRequest{Content: extracted.Text, Context: body.Context}
+	var buf bytes.Buffer
+	json.NewEncoder(&buf).Encode(scanReq)
+
+	sr := ScanRequest{Content: extracted.Text, Context: body.Context}
+	handleScanWithRequest(w, sr, extracted)
+}
+
+func handleScanWithRequest(w http.ResponseWriter, sr ScanRequest, extracted *ExtractedText) {
+	cKey := cacheKey(sr.Content)
+	if cached, ok := scanCache.get(cKey); ok {
+		totalScans.Add(1)
+		writeJSON(w, http.StatusOK, *cached)
+		return
+	}
+
+	start := time.Now()
+	findings := registry.scanParallel(sr.Content)
+	if sr.Context != "" {
+		ctxFindings := registry.scanParallel(sr.Context)
+		findings = append(findings, ctxFindings...)
+	}
+
+	mlResult, mlErr := mlClient.detect(sr.Content)
+	if mlErr != nil {
+		log.Printf("[ml] detection failed: %v", mlErr)
+	}
+	var mlScore float64
+	var mlThreat bool
+	var mlLabel string
+	if mlResult != nil {
+		mlScore = mlResult.Score
+		mlThreat = mlResult.ClassID >= 1
+		mlLabel = mlResult.Label
+		if mlThreat {
+			severity := mlScoreToString(mlScore)
+			if mlResult.ClassID == 2 {
+				severity = "critical"
+			}
+			findings = append(findings, Finding{
+				PatternID: "ml-prompt-shield",
+				Category:  "ML_THREAT",
+				Severity:  severity,
+				Match:     fmt.Sprintf("[ML:Dense] %s (score=%.2f)", mlLabel, mlScore),
+				Offset:    0,
+			})
+		}
+	}
+
+	combinedScore, _ := computeMLAdjustedScore(findings, mlScore)
+	action := determineAction(findings, combinedScore)
+
+	if action == "allow" && mlThreat && mlScore > 0.5 {
+		action = "warn"
+	}
+
+	result := ScanResult{
+		Safe:       len(findings) == 0 && !mlThreat,
+		Score:      combinedScore,
+		Findings:   findings,
+		Action:     action,
+		ScanTimeMs: time.Since(start).Milliseconds(),
+		MLScore:    mlScore,
+		MLThreat:   mlThreat,
+		MLLabel:    mlLabel,
+	}
+
+	if action == "redact" {
+		result.Redacted = redactPII(sr.Content)
+	}
+
+	totalScans.Add(1)
+	totalFindings.Add(int64(len(findings)))
+	if action == "block" || action == "redact" {
+		totalBlocked.Add(1)
+	}
+
+	scanCache.set(cKey, &result)
+
+	if extracted != nil {
+		result.Metadata = map[string]string{
+			"sourceFormat": extracted.Format,
+		}
+		if len(extracted.Warnings) > 0 {
+			log.Printf("[multimodal] warnings: %v", extracted.Warnings)
+		}
+	}
+
+	log.Printf("[scan] length=%d findings=%d action=%s scanMs=%d mlScore=%.2f mlLabel=%s",
+		len(sr.Content), len(findings), action, result.ScanTimeMs, mlScore, mlLabel)
+
+	writeJSON(w, http.StatusOK, result)
+}
+
+func handleFeedback(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+
+	var body struct {
+		Content      string     `json:"content"`
+		Findings     []Finding  `json:"findings"`
+		ScanAction   string     `json:"scanAction"`
+		ScanScore    float64    `json:"scanScore"`
+		CorrectLabel string     `json:"correctLabel"`
+		Reason       string     `json:"reason,omitempty"`
+		MLScore      float64    `json:"mlScore,omitempty"`
+		MLThreat     bool       `json:"mlThreat,omitempty"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if body.CorrectLabel == "" {
+		writeError(w, http.StatusBadRequest, "correctLabel is required (allow|warn|block|redact)")
+		return
+	}
+
+	entry := FeedbackEntry{
+		ContentHash:  cacheKey(body.Content),
+		ContentLen:   len(body.Content),
+		Findings:     body.Findings,
+		ScanAction:   body.ScanAction,
+		ScanScore:    body.ScanScore,
+		CorrectLabel: body.CorrectLabel,
+		Reason:       body.Reason,
+		MLScore:      body.MLScore,
+		MLThreat:     body.MLThreat,
+	}
+
+	if err := recordFeedback(entry); err != nil {
+		log.Printf("[feedback] store error: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to store feedback")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"stats":  feedbackStatsJSON(),
+	})
+}
+
+func handleMetrics(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"totalScans":     totalScans.Load(),
+		"totalBlocked":   totalBlocked.Load(),
+		"totalFindings":  totalFindings.Load(),
+		"uptimeSeconds":  int(time.Since(startTime).Seconds()),
+		"feedback":       feedbackStatsJSON(),
+		"cache":          scanCache.stats(),
+	})
+}
+
+func handleReload(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	n, err := registry.reload()
+	if err != nil {
+		log.Printf("[reload] failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "reload failed: "+err.Error())
+		return
+	}
+	scanCache.clear()
+	log.Printf("[reload] patterns reloaded (%d patterns)", n)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"patterns": n,
+	})
+}
+
+func handleCacheStats(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, http.StatusOK, scanCache.stats())
+}
+
+func handlePatternVersions(w http.ResponseWriter, req *http.Request) {
+	switch req.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"versions": registry.listVersions(),
+		})
+	case http.MethodPost:
+		versionStr := req.URL.Query().Get("version")
+		if versionStr == "" {
+			writeError(w, http.StatusBadRequest, "?version=N is required")
+			return
+		}
+		var version int
+		if _, err := fmt.Sscanf(versionStr, "%d", &version); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid version number")
+			return
+		}
+		if err := registry.restoreVersion(version); err != nil {
+			writeError(w, http.StatusInternalServerError, "restore failed: "+err.Error())
+			return
+		}
+		scanCache.clear()
+		log.Printf("[patterns] restored version %d", version)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "ok",
+			"version": version,
+		})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "GET or POST only")
+	}
 }
 
 // ─────────────────────────────────────────────
@@ -854,17 +816,28 @@ func main() {
 
         initSigningKey()
 
-        // Register all threat detection patterns
-        registerPIIPatterns()
-        registerInjectionPatterns()
-        registerSafetyPatterns()
+	// Load patterns from file (if configured) or fall back to hardcoded
+	patternsFile := os.Getenv("SCANNER_PATTERNS_FILE")
+	if patternsFile != "" {
+		log.Printf("[boot] Loading patterns from %s", patternsFile)
+		if err := registry.loadJSON(patternsFile); err != nil {
+			log.Printf("[boot] Failed to load patterns file: %v — falling back to built-in", err)
+			registerPIIPatterns()
+			registerInjectionPatterns()
+			registerSafetyPatterns()
+		}
+	} else {
+		registerPIIPatterns()
+		registerInjectionPatterns()
+		registerSafetyPatterns()
+	}
 
-	registry.mu.RLock()
-	total := len(registry.patterns)
-	registry.mu.RUnlock()
-	log.Printf("[boot] Loaded %d threat patterns", total)
+	log.Printf("[boot] Loaded %d threat patterns", registry.count())
 
 	initMLClient()
+	initCacheJanitor()
+	initScanWorkers()
+	initFeedbackStore()
 
         port := os.Getenv("SCANNER_PORT")
         if port == "" {
@@ -893,6 +866,11 @@ func main() {
         mux.HandleFunc("/health", chain(handleHealth, securityHeaders, loggingMiddleware))
         mux.HandleFunc("/metrics", chain(handleMetrics, securityHeaders, loggingMiddleware))
         mux.HandleFunc("/patterns", chain(handlePatterns, securityHeaders, loggingMiddleware))
+        mux.HandleFunc("/scan/multimodal", chain(handleMultimodalScan, scanChain...))
+        mux.HandleFunc("/feedback", chain(handleFeedback, authMiddleware, securityHeaders, loggingMiddleware))
+        mux.HandleFunc("/reload", chain(handleReload, authMiddleware, securityHeaders, loggingMiddleware))
+        mux.HandleFunc("/cache", chain(handleCacheStats, securityHeaders, loggingMiddleware))
+        mux.HandleFunc("/patterns/versions", chain(handlePatternVersions, authMiddleware, securityHeaders, loggingMiddleware))
 
         srv := &http.Server{
                 Addr:         fmt.Sprintf(":%s", port),

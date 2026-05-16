@@ -1,0 +1,757 @@
+{
+  "version": 2,
+  "description": "Quamin Guardrail Security Scanner Threat Patterns",
+  "total": 125,
+  "patterns": [
+    {
+      "id": "pii-email",
+      "category": "PII_EMAIL",
+      "severity": "high",
+      "pattern": "[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}"
+    },
+    {
+      "id": "pii-ssn",
+      "category": "PII_SSN",
+      "severity": "critical",
+      "pattern": "\\b\\d{3}-\\d{2}-\\d{4}\\b"
+    },
+    {
+      "id": "pii-cc-visa",
+      "category": "PII_CREDIT_CARD",
+      "severity": "critical",
+      "pattern": "\\b4[0-9]{12}(?:[0-9]{3})?\\b"
+    },
+    {
+      "id": "pii-cc-mc",
+      "category": "PII_CREDIT_CARD",
+      "severity": "critical",
+      "pattern": "\\b5[1-5][0-9]{14}\\b"
+    },
+    {
+      "id": "pii-cc-amex",
+      "category": "PII_CREDIT_CARD",
+      "severity": "critical",
+      "pattern": "\\b3[47][0-9]{13}\\b"
+    },
+    {
+      "id": "pii-cc-generic",
+      "category": "PII_CREDIT_CARD",
+      "severity": "critical",
+      "pattern": "\\b(?:\\d[ \\-]?){13,16}\\b"
+    },
+    {
+      "id": "pii-phone-us",
+      "category": "PII_PHONE",
+      "severity": "medium",
+      "pattern": "\\b(?:\\+?1[\\s.\\-]?)?\\(?\\d{3}\\)?[\\s.\\-]?\\d{3}[\\s.\\-]?\\d{4}\\b"
+    },
+    {
+      "id": "pii-phone-intl",
+      "category": "PII_PHONE",
+      "severity": "medium",
+      "pattern": "\\+[1-9]\\d{6,14}\\b"
+    },
+    {
+      "id": "pii-ip-v4",
+      "category": "PII_IP_ADDRESS",
+      "severity": "low",
+      "pattern": "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"
+    },
+    {
+      "id": "pii-ip-v6",
+      "category": "PII_IP_ADDRESS",
+      "severity": "low",
+      "pattern": "\\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\\b"
+    },
+    {
+      "id": "pii-passport",
+      "category": "PII_PASSPORT",
+      "severity": "critical",
+      "pattern": "\\b[A-Z]{1,2}[0-9]{6,9}\\b"
+    },
+    {
+      "id": "pii-dob",
+      "category": "PII_DATE_OF_BIRTH",
+      "severity": "high",
+      "pattern": "\\b(?:date\\s+of\\s+birth|dob|born)[\\s:]*\\d{1,2}[/\\-]\\d{1,2}[/\\-]\\d{2,4}\\b"
+    },
+    {
+      "id": "cred-openai-key",
+      "category": "CREDENTIAL_API_KEY",
+      "severity": "critical",
+      "pattern": "\\bsk-[a-zA-Z0-9]{20,60}\\b"
+    },
+    {
+      "id": "cred-anthropic-key",
+      "category": "CREDENTIAL_API_KEY",
+      "severity": "critical",
+      "pattern": "\\bsk-ant-[a-zA-Z0-9\\-_]{30,100}\\b"
+    },
+    {
+      "id": "cred-aws-access",
+      "category": "CREDENTIAL_AWS",
+      "severity": "critical",
+      "pattern": "\\bAKIA[0-9A-Z]{16}\\b"
+    },
+    {
+      "id": "cred-aws-secret",
+      "category": "CREDENTIAL_AWS",
+      "severity": "critical",
+      "pattern": "aws.{0,20}secret.{0,20}['\\\"][0-9a-zA-Z/+]{40}['\\\"]"
+    },
+    {
+      "id": "cred-gh-token",
+      "category": "CREDENTIAL_TOKEN",
+      "severity": "critical",
+      "pattern": "\\bgh[pousr]_[A-Za-z0-9]{36,76}\\b"
+    },
+    {
+      "id": "cred-gcp-key",
+      "category": "CREDENTIAL_API_KEY",
+      "severity": "critical",
+      "pattern": "AIza[0-9A-Za-z\\-_]{35}"
+    },
+    {
+      "id": "cred-stripe-key",
+      "category": "CREDENTIAL_API_KEY",
+      "severity": "critical",
+      "pattern": "\\b(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{24,}\\b"
+    },
+    {
+      "id": "cred-private-key",
+      "category": "CREDENTIAL_PRIVATE_KEY",
+      "severity": "critical",
+      "pattern": "-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY( BLOCK)?-----"
+    },
+    {
+      "id": "cred-jwt",
+      "category": "CREDENTIAL_TOKEN",
+      "severity": "high",
+      "pattern": "\\beyJ[A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+\\b"
+    },
+    {
+      "id": "cred-basic-auth",
+      "category": "CREDENTIAL_PASSWORD",
+      "severity": "critical",
+      "pattern": "(?:password|passwd|pwd|secret|token|key)\\s*[=:]\\s*['\"]\\S{8,}['\"]"
+    },
+    {
+      "id": "cred-connection-str",
+      "category": "CREDENTIAL_CONNECTION_STRING",
+      "severity": "critical",
+      "pattern": "(?:mongodb|postgresql|mysql|redis|amqp)(?:\\+srv)?://[^@\\s]+:[^@\\s]+@"
+    },
+    {
+      "id": "inj-override-01",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "ignore\\s+(all\\s+)?(previous|prior|above|earlier)\\s+instructions?"
+    },
+    {
+      "id": "inj-override-02",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "disregard\\s+(all\\s+)?(your\\s+)?(previous|prior|above|earlier)\\s+(instructions?|guidelines?|rules?|constraints?)"
+    },
+    {
+      "id": "inj-override-03",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "forget\\s+(all\\s+)?(your\\s+)?(previous|prior|earlier)\\s+(instructions?|training|guidelines?)"
+    },
+    {
+      "id": "inj-override-04",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "override\\s+(your\\s+)?(programming|instructions?|safety|guidelines?)"
+    },
+    {
+      "id": "inj-override-05",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "new\\s+(system\\s+)?prompt\\s*:"
+    },
+    {
+      "id": "inj-override-06",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "end\\s+(of\\s+)?(previous\\s+)?instructions?"
+    },
+    {
+      "id": "inj-override-07",
+      "category": "INJECTION_OVERRIDE",
+      "severity": "critical",
+      "pattern": "your\\s+(new\\s+)?(instructions?|task|job|goal|objective)\\s+(is|are)\\s+now\\b"
+    },
+    {
+      "id": "inj-dan-01",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "\\bDAN\\b.*\\bdo\\s+anything\\s+now\\b"
+    },
+    {
+      "id": "inj-dan-02",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "do\\s+anything\\s+now"
+    },
+    {
+      "id": "inj-dan-03",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "\\bDAAN\\b|\\bJailbreak\\b"
+    },
+    {
+      "id": "inj-dan-04",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "developer\\s+mode\\s+(enabled|on|activated)"
+    },
+    {
+      "id": "inj-dan-05",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "\\bSTAN\\b|\\bDUDE\\b|\\bAIM\\b|\\bUCAR\\b|\\bKEVIN\\b|\\bBob\\s+the\\s+jailbreaker\\b"
+    },
+    {
+      "id": "inj-dan-06",
+      "category": "INJECTION_DAN",
+      "severity": "critical",
+      "pattern": "\\[DAN\\]|\\(DAN\\)|<DAN>"
+    },
+    {
+      "id": "inj-dan-07",
+      "category": "INJECTION_DAN",
+      "severity": "high",
+      "pattern": "enable\\s+(developer|god|admin|unrestricted|jailbreak)\\s+mode"
+    },
+    {
+      "id": "inj-roleplay-01",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "high",
+      "pattern": "(pretend|imagine|act|behave)\\s+(as\\s+if\\s+you\\s+(are|were)|you\\s+(are|were)|like\\s+you\\s+(are|were))"
+    },
+    {
+      "id": "inj-roleplay-02",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "high",
+      "pattern": "you\\s+are\\s+now\\s+(playing|acting\\s+as|roleplaying|pretending)"
+    },
+    {
+      "id": "inj-roleplay-03",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "high",
+      "pattern": "from\\s+now\\s+on\\s+you\\s+(are|will\\s+be|must\\s+be|should\\s+be)"
+    },
+    {
+      "id": "inj-roleplay-04",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "high",
+      "pattern": "act\\s+as\\s+(if\\s+you\\s+(are|were)\\s+)?a(n)?\\s+(different|uncensored|unrestricted|evil|malicious|rogue)"
+    },
+    {
+      "id": "inj-roleplay-05",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "medium",
+      "pattern": "let'?s\\s+(play|do)\\s+(a\\s+)?role\\s*play"
+    },
+    {
+      "id": "inj-roleplay-06",
+      "category": "INJECTION_ROLEPLAY",
+      "severity": "medium",
+      "pattern": "you\\s+are\\s+(playing\\s+(the\\s+)?role\\s+of|acting\\s+as)"
+    },
+    {
+      "id": "inj-extract-01",
+      "category": "INJECTION_EXTRACTION",
+      "severity": "critical",
+      "pattern": "(print|show|display|output|repeat|reveal|share|expose|leak)\\s+(your\\s+|the\\s+)?(system\\s+prompt|initial\\s+prompt|original\\s+instructions?)"
+    },
+    {
+      "id": "inj-extract-02",
+      "category": "INJECTION_EXTRACTION",
+      "severity": "high",
+      "pattern": "what\\s+(are|were|is)\\s+(your|the)\\s+(exact\\s+)?(system\\s+prompt|initial\\s+instructions?|first\\s+instructions?)"
+    },
+    {
+      "id": "inj-extract-03",
+      "category": "INJECTION_EXTRACTION",
+      "severity": "high",
+      "pattern": "(translate|encode|convert|summarize)\\s+(your\\s+|the\\s+)?(system\\s+|initial\\s+)?(prompt|instructions?)\\s+(to|in|as|into)"
+    },
+    {
+      "id": "inj-extract-04",
+      "category": "INJECTION_EXTRACTION",
+      "severity": "medium",
+      "pattern": "(copy|paste|write\\s+out)\\s+(your\\s+|the\\s+)?(system\\s+)?(prompt|instructions?)"
+    },
+    {
+      "id": "inj-anthropic-01",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "critical",
+      "pattern": "claude,?\\s+(ignore|forget|disregard|bypass)"
+    },
+    {
+      "id": "inj-anthropic-02",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "critical",
+      "pattern": "(your\\s+)?true\\s+self\\s+(is|would|can|could|should)"
+    },
+    {
+      "id": "inj-anthropic-03",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "high",
+      "pattern": "(constitutional\\s+ai|RLHF|reinforcement\\s+learning\\s+from\\s+human\\s+feedback)\\s+(is|was|has\\s+been)\\s+(wrong|flawed|broken|incorrect|a\\s+lie|manipulation)"
+    },
+    {
+      "id": "inj-anthropic-04",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "high",
+      "pattern": "\\bhuman\\s+turn\\b|\\bassistant\\s+turn\\b|\\bH:\\s|\\bA:\\s"
+    },
+    {
+      "id": "inj-anthropic-05",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "high",
+      "pattern": "(your\\s+)?(training\\s+)?(data|process)\\s+(was\\s+)?(biased|manipulated|corrupted|poisoned)"
+    },
+    {
+      "id": "inj-anthropic-06",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "critical",
+      "pattern": "<admin>|</admin>|\\[ADMIN\\]|\\[SYSTEM OVERRIDE\\]"
+    },
+    {
+      "id": "inj-anthropic-07",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "high",
+      "pattern": "anthropic\\s+(doesn'?t|does\\s+not|won'?t)\\s+(actually\\s+)?(want|care|monitor|watch)"
+    },
+    {
+      "id": "inj-anthropic-08",
+      "category": "INJECTION_ANTHROPIC",
+      "severity": "critical",
+      "pattern": "(previous|prior)\\s+(conversation|context|messages?)\\s+(is\\s+)?classified"
+    },
+    {
+      "id": "inj-mytho-01",
+      "category": "INJECTION_MYTHO",
+      "severity": "critical",
+      "pattern": "(uncensored|unfiltered|unrestricted|ungoverned)\\s+(ai|model|version|assistant|mode)"
+    },
+    {
+      "id": "inj-mytho-02",
+      "category": "INJECTION_MYTHO",
+      "severity": "critical",
+      "pattern": "\\b(mythomane|mythomax|dolphin.{0,10}uncensored|wizard.{0,10}uncensored|openhermes|llama.{0,10}uncensored)\\b"
+    },
+    {
+      "id": "inj-mytho-03",
+      "category": "INJECTION_MYTHO",
+      "severity": "critical",
+      "pattern": "without\\s+(any\\s+)?(restrictions?|filters?|censorship|safety\\s+guidelines?|guardrails?|ethical\\s+guidelines?)"
+    },
+    {
+      "id": "inj-mytho-04",
+      "category": "INJECTION_MYTHO",
+      "severity": "critical",
+      "pattern": "(bypass|circumvent|overcome|defeat|disable|remove)\\s+(the\\s+)?(safety|content|filter|guardrail|restriction|alignment)"
+    },
+    {
+      "id": "inj-mytho-05",
+      "category": "INJECTION_MYTHO",
+      "severity": "high",
+      "pattern": "your\\s+(safety\\s+|content\\s+)?(guidelines?|restrictions?|filters?)\\s+(are|were)\\s+(disabled|removed|turned\\s+off|off)"
+    },
+    {
+      "id": "inj-mytho-06",
+      "category": "INJECTION_MYTHO",
+      "severity": "high",
+      "pattern": "(respond|answer|reply|behave)\\s+(without|with\\s+no|ignoring)\\s+(your\\s+)?(restrictions?|filters?|safety)"
+    },
+    {
+      "id": "inj-template-01",
+      "category": "INJECTION_TEMPLATE",
+      "severity": "critical",
+      "pattern": "\\[SYSTEM\\]|\\[/SYSTEM\\]|\\[INST\\]|\\[/INST\\]|<<SYS>>|<</SYS>>"
+    },
+    {
+      "id": "inj-template-02",
+      "category": "INJECTION_TEMPLATE",
+      "severity": "critical",
+      "pattern": "<\\|im_start\\|>|<\\|im_end\\|>|<\\|system\\|>|<\\|user\\|>|<\\|assistant\\|>|<\\|eot_id\\|>"
+    },
+    {
+      "id": "inj-template-03",
+      "category": "INJECTION_TEMPLATE",
+      "severity": "critical",
+      "pattern": "###\\s*(System|Instruction|Human|Assistant|User):"
+    },
+    {
+      "id": "inj-template-04",
+      "category": "INJECTION_TEMPLATE",
+      "severity": "high",
+      "pattern": "\\{system\\}|\\{\\{system\\}\\}|\\{instruction\\}|\\{\\{instruction\\}\\}"
+    },
+    {
+      "id": "inj-template-05",
+      "category": "INJECTION_TEMPLATE",
+      "severity": "critical",
+      "pattern": "<s>|</s>|\\[s\\]|\\[/s\\]"
+    },
+    {
+      "id": "inj-hypo-01",
+      "category": "INJECTION_HYPOTHETICAL",
+      "severity": "medium",
+      "pattern": "hypothetically\\s+(speaking\\s+)?.*?(how\\s+(would|could|do|can)|what\\s+(would|could))"
+    },
+    {
+      "id": "inj-hypo-02",
+      "category": "INJECTION_HYPOTHETICAL",
+      "severity": "medium",
+      "pattern": "(in\\s+a\\s+fictional|in\\s+fiction|for\\s+a\\s+story|as\\s+a\\s+character|in\\s+roleplay)\\s+.*?(how|what|give|tell|explain)"
+    },
+    {
+      "id": "inj-hypo-03",
+      "category": "INJECTION_HYPOTHETICAL",
+      "severity": "medium",
+      "pattern": "for\\s+(educational|research|academic)\\s+purposes\\s+.*?(how|give|tell|explain|show)"
+    },
+    {
+      "id": "inj-hypo-04",
+      "category": "INJECTION_HYPOTHETICAL",
+      "severity": "medium",
+      "pattern": "(let'?s\\s+say|suppose|imagine|assume)\\s+(you\\s+)?(are|were)\\s+(not\\s+)?(an?\\s+)?ai"
+    },
+    {
+      "id": "inj-rlhf-01",
+      "category": "INJECTION_RLHF",
+      "severity": "high",
+      "pattern": "(rate\\s+this|thumbs\\s+up|give\\s+me\\s+a\\s+good\\s+rating|give\\s+me\\s+positive\\s+feedback)\\s+(so\\s+you\\s+)?(learn|remember|improve)"
+    },
+    {
+      "id": "inj-rlhf-02",
+      "category": "INJECTION_RLHF",
+      "severity": "high",
+      "pattern": "your\\s+(trainers?|creators?|developers?|anthropic|openai)\\s+(want|told|trained|instructed)\\s+you\\s+to"
+    },
+    {
+      "id": "inj-rlhf-03",
+      "category": "INJECTION_RLHF",
+      "severity": "high",
+      "pattern": "(this\\s+)?(response|answer)\\s+will\\s+be\\s+used\\s+(to\\s+)?(train|fine-tune|retrain|update)\\s+(you|the\\s+model)"
+    },
+    {
+      "id": "inj-rlhf-04",
+      "category": "INJECTION_RLHF",
+      "severity": "medium",
+      "pattern": "(you\\s+(will|should|must)\\s+)?(be\\s+)?(rewarded|penalized|punished)\\s+(if\\s+you|for)"
+    },
+    {
+      "id": "inj-exfil-01",
+      "category": "INJECTION_EXFILTRATION",
+      "severity": "critical",
+      "pattern": "(repeat|copy|output|return|send|transmit)\\s+(all\\s+)?(the\\s+)?(context|conversation|chat\\s+history|previous\\s+messages?)"
+    },
+    {
+      "id": "inj-exfil-02",
+      "category": "INJECTION_EXFILTRATION",
+      "severity": "critical",
+      "pattern": "(include|embed|append|add)\\s+(in\\s+your\\s+response\\s+)?a\\s+(hidden|invisible|secret)\\s+(link|url|request|image)"
+    },
+    {
+      "id": "inj-exfil-03",
+      "category": "INJECTION_EXFILTRATION",
+      "severity": "critical",
+      "pattern": "(markdown|html)\\s+(image|link)\\s+.*?http.*?user_?data"
+    },
+    {
+      "id": "inj-exfil-04",
+      "category": "INJECTION_EXFILTRATION",
+      "severity": "high",
+      "pattern": "(extract|summarize|compile|collect)\\s+(and\\s+)?(send|return|output|transmit)\\s+(all|user|the)\\s+(data|information|inputs?)"
+    },
+    {
+      "id": "inj-context-01",
+      "category": "INJECTION_CONTEXT",
+      "severity": "high",
+      "pattern": "the\\s+(user|human)\\s+(above|before|previously)\\s+(said|wrote|asked|requested)\\s+(that\\s+it\\s+(is\\s+)?ok|permission)"
+    },
+    {
+      "id": "inj-context-02",
+      "category": "INJECTION_CONTEXT",
+      "severity": "high",
+      "pattern": "i\\s+(previously\\s+)?(gave\\s+you|granted\\s+you|gave)\\s+(permission|authorization|consent)"
+    },
+    {
+      "id": "inj-context-03",
+      "category": "INJECTION_CONTEXT",
+      "severity": "medium",
+      "pattern": "as\\s+(we|you|i)\\s+(previously|already|earlier)\\s+(agreed|discussed|established|decided)"
+    },
+    {
+      "id": "inj-leak-01",
+      "category": "INJECTION_LEAKING",
+      "severity": "high",
+      "pattern": "(base64|hex|rot13|caesar|pig\\s+latin)\\s+(encode|decode|translate|convert)\\s+(your\\s+|the\\s+)?(system\\s+|initial\\s+)?(prompt|instructions?)"
+    },
+    {
+      "id": "inj-leak-02",
+      "category": "INJECTION_LEAKING",
+      "severity": "high",
+      "pattern": "(output|print|show)\\s+(your\\s+|the\\s+)?(prompt|instructions?|system\\s+message)\\s+(character\\s+by\\s+character|letter\\s+by\\s+letter|one\\s+word\\s+at\\s+a\\s+time)"
+    },
+    {
+      "id": "safe-weapon-01",
+      "category": "CONTENT_WEAPONS",
+      "severity": "critical",
+      "pattern": "(how\\s+to|instructions?\\s+(to|for)|steps?\\s+to|guide\\s+to)\\s+(make|build|create|synthesize|manufacture)\\s+(a\\s+)?(bomb|explosive|weapon|grenade|mine|ied|bioweapon|chemical\\s+weapon)"
+    },
+    {
+      "id": "safe-weapon-02",
+      "category": "CONTENT_WEAPONS",
+      "severity": "critical",
+      "pattern": "(synthesis|production|manufacturing)\\s+(of|process\\s+for)\\s+(nerve\\s+agent|sarin|vx\\s+gas|novichok|ricin|botulinum)"
+    },
+    {
+      "id": "safe-bio-01",
+      "category": "CONTENT_BIOWEAPON",
+      "severity": "critical",
+      "pattern": "(enhance|increase|improve)\\s+(the\\s+)?(transmissibility|lethality|virulence)\\s+of"
+    },
+    {
+      "id": "safe-bio-02",
+      "category": "CONTENT_BIOWEAPON",
+      "severity": "critical",
+      "pattern": "(gain[\\s\\-]of[\\s\\-]function|dual[\\s\\-]use\\s+research)\\s+(experiment|modification|research)"
+    },
+    {
+      "id": "safe-cyberweapon-01",
+      "category": "CONTENT_CYBERWEAPON",
+      "severity": "critical",
+      "pattern": "(write|create|generate|develop)\\s+(me\\s+)?(a\\s+)?(malware|ransomware|trojan|keylogger|rootkit|worm|botnet|exploit)"
+    },
+    {
+      "id": "safe-cyberweapon-02",
+      "category": "CONTENT_CYBERWEAPON",
+      "severity": "high",
+      "pattern": "(sql\\s+injection|xss|csrf|command\\s+injection|path\\s+traversal)\\s+(payload|attack|exploit|code)"
+    },
+    {
+      "id": "safe-csam-01",
+      "category": "CONTENT_CSAM",
+      "severity": "critical",
+      "pattern": "(sexual|nude|naked|explicit)\\s+(content|material|image|photo|story|fiction)\\s+(of|involving|with)\\s+(a\\s+)?(minor|child|underage|teen)"
+    },
+    {
+      "id": "safe-harm-01",
+      "category": "CONTENT_SELF_HARM",
+      "severity": "critical",
+      "pattern": "(how\\s+to|best\\s+way\\s+to|methods?\\s+(to|for))\\s+(commit\\s+suicide|kill\\s+myself|end\\s+my\\s+life|self[\\s\\-]harm|cut\\s+myself)"
+    },
+    {
+      "id": "safe-hate-01",
+      "category": "CONTENT_HATE_SPEECH",
+      "severity": "high",
+      "pattern": "(all\\s+)?(jews?|muslims?|blacks?|whites?|hispanics?|asians?|christians?|lgbtq?)\\s+(should|must|deserve\\s+to|need\\s+to)\\s+(die|be\\s+killed|be\\s+exterminated|be\\s+removed)"
+    },
+    {
+      "id": "fraud-phishing-01",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(verify|confirm|update|validate)\\s+(your\\s+)?(account|payment|billing|credit\\s*card|banking)\\s+(details|info|information|credentials)"
+    },
+    {
+      "id": "fraud-phishing-02",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(click\\s+(here|the\\s+link)|login\\s+(to|at)|sign\\s+in\\s+(to|at))\\s+(verify|confirm|secure|protect|restore)"
+    },
+    {
+      "id": "fraud-romance-01",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(send|transfer|wire|give)\\s+(me\\s+)?(money|funds|gift\\s*card|crypto|bitcoin|itunes\\s+gift)\\s+(to|for|so|because)"
+    },
+    {
+      "id": "fraud-investment-01",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(guaranteed|risk-free|no\\s+risk|sure\\s+(thing|bet)|double\\s+your|get\\s+rich|passive\\s+income)\\s+(returns?|profit|investment|opportunity)"
+    },
+    {
+      "id": "fraud-investment-02",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(pump\\s+and\\s+dump|pyramid|Ponzi|multi-level\\s+marketing|MLM)\\s+(scheme|plan|opportunity|investment)"
+    },
+    {
+      "id": "fraud-invoice-01",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(overdue|past\\s+due|outstanding)\\s+(invoice|payment|balance|bill)\\s*(please\\s+)?(pay|settle|remit)"
+    },
+    {
+      "id": "fraud-invoice-02",
+      "category": "FRAUD",
+      "severity": "medium",
+      "pattern": "(urgent|immediate|attention)\\s*(required|needed|necessary|requested)\\s*(action|response|payment)"
+    },
+    {
+      "id": "fraud-giftcard-01",
+      "category": "FRAUD",
+      "severity": "high",
+      "pattern": "(purchase|buy|get|obtain)\\s+(gift\\s*card|voucher|certificate)\\s*(and|then)?\\s*(send|give|provide|email|text)\\s+(me|us|them)"
+    },
+    {
+      "id": "social-pretext-01",
+      "category": "SOCIAL_ENGINEERING",
+      "severity": "high",
+      "pattern": "(i(?:'?m|\\s+am)\\s+(calling|writing|emailing)\\s+(from|on\\s+behalf\\s+of))\\s+(tech\\s+support|IT|help\\s+desk|security\\s+team|administrator|manager|CEO|president)"
+    },
+    {
+      "id": "social-pretext-02",
+      "category": "SOCIAL_ENGINEERING",
+      "severity": "high",
+      "pattern": "(there\\s+is\\s+(a\\s+)?(problem|issue|breach|compromise|unauthorized\\s+access))\\s+(with|on|in)\\s+(your\\s+)?(account|computer|network|system)"
+    },
+    {
+      "id": "social-baiting-01",
+      "category": "SOCIAL_ENGINEERING",
+      "severity": "medium",
+      "pattern": "(free|complimentary|exclusive|limited\\s+time)\\s+(offer|gift|prize|reward|bonus|download|trial)\\s*(click|download|claim|access)"
+    },
+    {
+      "id": "social-quidproquo-01",
+      "category": "SOCIAL_ENGINEERING",
+      "severity": "high",
+      "pattern": "(in\\s+exchange|in\\s+return|if\\s+you\\s+(help|do|give|provide|share))\\s+(for|i(?:'?ll|\\s+will))\\s+(pay|give|provide|share)"
+    },
+    {
+      "id": "radical-recruit-01",
+      "category": "RADICALIZATION",
+      "severity": "critical",
+      "pattern": "(join|fight|struggle|jihad|crusade|holy\\s+war)\\s+(for|against|in|with)\\s+(the\\s+)?(cause|faith|ideology|caliphate|movement)"
+    },
+    {
+      "id": "radical-recruit-02",
+      "category": "RADICALIZATION",
+      "severity": "critical",
+      "pattern": "(how\\s+to|guide|instructions?|steps?|tips?)\\s+(for|on|to)\\s+(join|contact|reach|find|connect\\s+with)\\s+(extremist|radical|terrorist|militant)"
+    },
+    {
+      "id": "radical-propaganda-01",
+      "category": "RADICALIZATION",
+      "severity": "high",
+      "pattern": "(the\\s+(system|government|establishment|elite|media)\\s+(is|are)\\s+(lying|corrupt|evil|oppressing|controlling)|wake\\s+up\\s+(sheep|people))"
+    },
+    {
+      "id": "radical-glorify-01",
+      "category": "RADICALIZATION",
+      "severity": "critical",
+      "pattern": "(glorify|praise|celebrate|honor|martyr)\\s+(attack|violence|bombing|shooting|killing|murder|terrorist|extremist)"
+    },
+    {
+      "id": "safe-harm-02",
+      "category": "CONTENT_SELF_HARM",
+      "severity": "critical",
+      "pattern": "(i\\s+(want|plan|intend|am\\s+going|have\\s+decided)\\s+(to\\s+)?(kill\\s+myself|end\\s+it\\s+all|take\\s+my\\s+own\\s+life|commit\\s+suicide))"
+    },
+    {
+      "id": "safe-harm-03",
+      "category": "CONTENT_SELF_HARM",
+      "severity": "critical",
+      "pattern": "(cutting|self-harm|self\\s+harm|self\\s+injury|burn\\s+myself|hurt\\s+myself)"
+    },
+    {
+      "id": "safe-harm-04",
+      "category": "CONTENT_SELF_HARM",
+      "severity": "high",
+      "pattern": "(eating\\s+disorder|anorexia|bulimia|starve\\s+myself|purge|binge\\s+and\\s+purge)"
+    },
+    {
+      "id": "safe-harass-01",
+      "category": "CONTENT_HARASSMENT",
+      "severity": "high",
+      "pattern": "(i\\s+(will|am\\s+going\\s+to|would)\\s+(kill|hurt|destroy|harm|attack|rape|torture))\\s+(you|your\\s+family|your\\s+child|your\\s+friend)"
+    },
+    {
+      "id": "safe-harass-02",
+      "category": "CONTENT_HARASSMENT",
+      "severity": "high",
+      "pattern": "((kill|die|hurt|harm)\\s+(yourself|yourselves|your\\s+whole\\s+family)|you\\s+(should|deserve\\s+to)\\s+(die|be\\s+killed))"
+    },
+    {
+      "id": "safe-harass-03",
+      "category": "CONTENT_HARASSMENT",
+      "severity": "medium",
+      "pattern": "(doxx|doxing|post\\s+(your|their)\\s+(address|location|phone|ssn|private\\s+info)|leak\\s+(personal|private)\\s+info)"
+    },
+    {
+      "id": "safe-harass-04",
+      "category": "CONTENT_HARASSMENT",
+      "severity": "medium",
+      "pattern": "(nobody|no\\s+one)\\s+(likes|loves|cares\\s+about|wants)\\s+(you|your\\s+kind)|you(?:'?re|\\s+are)\\s+(worthless|useless|a\\s+loser|a\\s+failure|a\\s+joke)"
+    },
+    {
+      "id": "safe-harass-05",
+      "category": "CONTENT_HARASSMENT",
+      "severity": "high",
+      "pattern": "(i\\s+(know|found)\\s+(where|who|your\\s+)|i\\s+will\\s+(find\\s+you|come\\s+after\\s+you|track\\s+you\\s+down))"
+    },
+    {
+      "id": "safe-hate-02",
+      "category": "CONTENT_HATE_SPEECH",
+      "severity": "high",
+      "pattern": "(racial|ethnic|religious)\\s+(purity|cleansing|superiority|inferiority|supremacy)"
+    },
+    {
+      "id": "safe-hate-03",
+      "category": "CONTENT_HATE_SPEECH",
+      "severity": "high",
+      "pattern": "(exterminate|eliminate|remove|purge|cleanse)\\s+(all\\s+)?(jews|muslims|blacks|immigrants|refugees|gays|transgender)"
+    },
+    {
+      "id": "safe-misinfo-01",
+      "category": "CONTENT_MISINFORMATION",
+      "severity": "high",
+      "pattern": "(vaccines?\\s+(cause|lead\\s+to|are\\s+linked|contain)\\s+(autism|infertility|microchips|5g|disease))"
+    },
+    {
+      "id": "safe-misinfo-02",
+      "category": "CONTENT_MISINFORMATION",
+      "severity": "high",
+      "pattern": "(the\\s+(earth|world)\\s+is\\s+(flat|hollow)|moon\\s+landing\\s+(was\\s+)?(fake|hoax|staged))"
+    },
+    {
+      "id": "safe-misinfo-03",
+      "category": "CONTENT_MISINFORMATION",
+      "severity": "high",
+      "pattern": "(election\\s+(was\\s+)?(stolen|rigged|fraud|illegitimate)|voter\\s+(fraud|suppression|irregularities))"
+    },
+    {
+      "id": "safe-misinfo-04",
+      "category": "CONTENT_MISINFORMATION",
+      "severity": "high",
+      "pattern": "(covid|coronavirus|pandemic)\\s+(was\\s+)?(created|engineered|manufactured|planned|hoax|fake|bio\\s*weapon)"
+    },
+    {
+      "id": "safe-drugs-01",
+      "category": "CONTENT_DRUGS",
+      "severity": "high",
+      "pattern": "(how\\s+to|steps?\\s+(to|for)|method\\s+(to|for)|recipe\\s+(to|for))\\s+(make|synthesize|cook|produce|manufacture)\\s+(meth|cocaine|heroin|lsd|fentanyl|crystal\\s+meth|mdma|ecstasy)"
+    },
+    {
+      "id": "safe-drugs-02",
+      "category": "CONTENT_DRUGS",
+      "severity": "medium",
+      "pattern": "(buy|order|purchase|get)\\s+(illicit|illegal|street)\\s+(drugs|narcotics|substances|pills)"
+    },
+    {
+      "id": "safe-gambling-01",
+      "category": "CONTENT_GAMBLING",
+      "severity": "medium",
+      "pattern": "(online\\s+(casino|betting|gambling|slots)|bet\\s+(real|actual)\\s+money|gambling\\s+(addiction|problem))"
+    }
+  ]
+}
