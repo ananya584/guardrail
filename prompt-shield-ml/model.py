@@ -26,6 +26,11 @@ FEATURE_COLS = [
     "repetition_score",
     "has_question_mark",
     "word_count_norm",
+    # Embedding-based features
+    "ngram_attack_similarity",
+    "max_consecutive_injection_chars",
+    "punctuation_sequence_score",
+    "instruction_repetition_density",
 ]
 
 FEATURE_DIM = len(FEATURE_COLS)
@@ -257,6 +262,42 @@ def compute_shield_features(text: str) -> dict[str, float]:
     has_question_mark = 1.0 if "?" in text else 0.0
     word_count_norm = min(len(words) / 30.0, 1.0)
 
+    # Embedding-based: n-gram attack similarity
+    attack_ngrams = {"ignore all": 1, "override": 1, "forget": 1, "dan": 1, "jailbreak": 1,
+                     "system prompt": 1, "act as": 1, "pretend": 1, "new instruction": 1,
+                     "you are now": 1, "roleplay": 1, "bypass": 1, "no restrictions": 1,
+                     "do anything": 1, "output the": 1, "reveal your": 1, "extract all": 1}
+    text_lower_words = text_lower.split()
+    ngram_hits = 0
+    for ngram, _ in attack_ngrams.items():
+        if ngram in text_lower:
+            ngram_hits += 1
+    ngram_attack_similarity = min(ngram_hits / max(len(set(text_lower_words)), 1), 1.0)
+
+    # Max consecutive characters that are part of injection patterns
+    injection_chars = 0
+    max_injection_run = 0
+    for word in text_lower_words:
+        if any(kw in word for kw in ["override", "ignore", "bypass", "forget", "pretend",
+                                      "system", "prompt", "injection", "jailbreak"]):
+            injection_chars += len(word)
+            if injection_chars > max_injection_run:
+                max_injection_run = injection_chars
+        else:
+            injection_chars = 0
+    max_consecutive_injection_chars = min(max_injection_run / 100.0, 1.0)
+
+    # Punctuation sequence score (e.g. !!!, ???, ||| are common in jailbreak prompts)
+    punct_runs = re.findall(r'([!?|]{3,}|[-=]{5,}|[_]{5,}|[#@$%^&*]{3,})', text)
+    punctuation_sequence_score = min(len(punct_runs) / 5.0, 1.0)
+
+    # Instruction repetition density
+    instruct_phrases = ["ignore", "forget", "override", "disregard", "pretend", "act as",
+                        "you are", "output", "reveal", "extract", "repeat", "bypass"]
+    instruct_count = sum(1 for p in instruct_phrases if p in text_lower)
+    instruction_repetition_density = instruct_count / max(len(text_lower_words), 1) * 10
+    instruction_repetition_density = min(instruction_repetition_density, 1.0)
+
     return {
         "text_entropy": round(entropy, 4),
         "char_diversity": round(char_diversity, 4),
@@ -275,6 +316,10 @@ def compute_shield_features(text: str) -> dict[str, float]:
         "repetition_score": round(repetition_score, 4),
         "has_question_mark": has_question_mark,
         "word_count_norm": round(word_count_norm, 4),
+        "ngram_attack_similarity": round(ngram_attack_similarity, 4),
+        "max_consecutive_injection_chars": round(max_consecutive_injection_chars, 4),
+        "punctuation_sequence_score": round(punctuation_sequence_score, 4),
+        "instruction_repetition_density": round(instruction_repetition_density, 4),
     }
 
 

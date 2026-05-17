@@ -45,8 +45,12 @@ func (c *ScanCache) get(key string) (*ScanResult, bool) {
 	}
 
 	if time.Now().After(entry.expiresAt) {
+		// Lazy delete — avoid holding write lock for hot reads
 		c.mu.Lock()
-		delete(c.entries, key)
+		// Double-check after acquiring write lock
+		if e, stillExists := c.entries[key]; stillExists && time.Now().After(e.expiresAt) {
+			delete(c.entries, key)
+		}
 		c.mu.Unlock()
 		c.missCount.Add(1)
 		return nil, false
@@ -60,12 +64,30 @@ func (c *ScanCache) set(key string, result *ScanResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Lazy eviction: purge expired entries only when near capacity
 	if len(c.entries) >= c.maxSize {
-		for k := range c.entries {
-			if len(c.entries) < c.maxSize {
-				break
+		now := time.Now()
+		for k, v := range c.entries {
+			if now.After(v.expiresAt) {
+				delete(c.entries, k)
 			}
-			delete(c.entries, k)
+		}
+	}
+
+	// If still full, delete the oldest entry
+	if len(c.entries) >= c.maxSize {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range c.entries {
+			if first || v.expiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.expiresAt
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(c.entries, oldestKey)
 		}
 	}
 
@@ -97,22 +119,35 @@ func (c *ScanCache) stats() map[string]any {
 
 func initCacheJanitor() {
 	go func() {
-		ticker := time.NewTicker(1 * time.Minute)
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			c := scanCache
-			c.mu.Lock()
+			// Only acquire write lock if we have entries to purge
+			c.mu.RLock()
+			size := len(c.entries)
+			c.mu.RUnlock()
+			if size == 0 {
+				continue
+			}
+
 			now := time.Now()
+			var stale int
+			c.mu.Lock()
 			for k, v := range c.entries {
 				if now.After(v.expiresAt) {
 					delete(c.entries, k)
+					stale++
 				}
 			}
 			if len(c.entries) == 0 {
 				c.entries = make(map[string]*cachedScan)
 			}
 			c.mu.Unlock()
+			if stale > 0 {
+				log.Printf("[cache] janitor purged %d stale entries (remaining: %d)", stale, len(c.entries))
+			}
 		}
 	}()
-	log.Println("[cache] janitor started (1min interval)")
+	log.Println("[cache] janitor started (5min interval)")
 }

@@ -2,6 +2,7 @@ import os
 import json
 from flask import Flask, request, jsonify
 
+from auth import require_auth, require_auth_or_key, rate_limit
 from model import forecaster, compute_forecast_features, LSTMTimeSeriesForecaster, FEATURE_COLS
 
 app = Flask(__name__)
@@ -21,6 +22,8 @@ def health():
 
 
 @app.route("/api/predict", methods=["POST"])
+@rate_limit
+@require_auth
 def predict():
     data = request.get_json(silent=True) or {}
     if not data.get("daily_records"):
@@ -39,6 +42,7 @@ def predict():
 
 
 @app.route("/api/train", methods=["POST"])
+@require_auth_or_key
 def train():
     data = request.get_json(silent=True) or {}
     series_list = data.get("series", [])

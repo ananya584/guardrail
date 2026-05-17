@@ -1,15 +1,60 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/quamin/telemetry-enricher/enricher"
 	"github.com/quamin/telemetry-enricher/pricing"
 )
+
+var enricherAPIKey string
+
+func init() {
+	enricherAPIKey = os.Getenv("SERVICE_API_KEY")
+	if enricherAPIKey == "" {
+		log.Println("[auth] SERVICE_API_KEY not set — authentication disabled")
+	}
+}
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if enricherAPIKey == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sig := r.Header.Get("Authorization")
+		if sig == "" {
+			http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
+			return
+		}
+		// Support both "Bearer <key>" and raw key
+		provided := sig
+		if len(sig) > 7 && sig[:7] == "Bearer " {
+			provided = sig[7:]
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(enricherAPIKey)) != 1 {
+			http.Error(w, `{"error":"invalid API key"}`, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-XSS-Protection", "0")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
+}
 
 type ErrorResponse struct {
 	Error string `json:"error"`
@@ -148,7 +193,7 @@ func Router() http.Handler {
 	mux.HandleFunc("/enrich/from-response", EnrichResponseBodyHandler)
 	mux.HandleFunc("/pricing/models", ModelsHandler)
 	mux.HandleFunc("/discover/probe", ProbeHandler)
-	return withLogging(mux)
+	return authMiddleware(securityHeadersMiddleware(withLogging(mux)))
 }
 
 func withLogging(next http.Handler) http.Handler {

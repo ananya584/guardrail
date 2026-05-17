@@ -12,9 +12,9 @@ function headers(env: AgentEnv): Record<string, string> {
     "Content-Type": "application/json",
   };
   if (env.GUARDRAIL_MANAGEMENT_API_KEY) {
-    h["X-Management-Api-Key"] = env.GUARDRAIL_MANAGEMENT_API_KEY;
+    h["Authorization"] = `Bearer ${env.GUARDRAIL_MANAGEMENT_API_KEY}`;
   } else if (env.GUARDRAIL_JWT) {
-    h.Authorization = `Bearer ${env.GUARDRAIL_JWT}`;
+    h["Authorization"] = `Bearer ${env.GUARDRAIL_JWT}`;
   }
   return h;
 }

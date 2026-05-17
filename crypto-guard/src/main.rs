@@ -222,7 +222,16 @@ fn usage() {
     eprintln!("  crypto-guard b64enc <data>                        → base64 encoded");
     eprintln!("  crypto-guard b64dec <data>                        → base64 decoded");
     eprintln!("  crypto-guard compare <a> <b>                      → ok|fail (timing-safe)");
-    eprintln!("  crypto-guard pipe-sign <key>                      → sign stdin");
+    eprintln!("  crypto-guard pipe-sign <key>                      → sign stdin (key optional if CRYPTO_GUARD_KEY set)");
+}
+
+fn resolve_key(cli_arg: &str) -> String {
+    if let Ok(k) = env::var("CRYPTO_GUARD_KEY") {
+        if !k.is_empty() {
+            return k;
+        }
+    }
+    cli_arg.to_string()
 }
 
 fn main() {
@@ -236,18 +245,24 @@ fn main() {
     match args[1].as_str() {
         "sign" => {
             if args.len() < 4 {
-                eprintln!("sign requires: <key> <payload>");
-                process::exit(1);
+                if env::var("CRYPTO_GUARD_KEY").is_err() {
+                    eprintln!("sign requires: <key> <payload> (or set CRYPTO_GUARD_KEY env var)");
+                    process::exit(1);
+                }
             }
-            println!("{}", sign_hex(&args[2], &args[3]));
+            let key = resolve_key(args.get(2).cloned().unwrap_or_default());
+            println!("{}", sign_hex(&key, &args[3]));
         }
 
         "verify" => {
             if args.len() < 5 {
-                eprintln!("verify requires: <key> <payload> <signature>");
-                process::exit(1);
+                if env::var("CRYPTO_GUARD_KEY").is_err() {
+                    eprintln!("verify requires: <key> <payload> <signature> (or set CRYPTO_GUARD_KEY env var)");
+                    process::exit(1);
+                }
             }
-            if verify_hex(&args[2], &args[3], &args[4]) {
+            let key = resolve_key(args.get(2).cloned().unwrap_or_default());
+            if verify_hex(&key, &args[3], &args[4]) {
                 println!("ok");
             } else {
                 eprintln!("fail");
@@ -323,14 +338,15 @@ fn main() {
         }
 
         "pipe-sign" => {
-            if args.len() < 3 {
-                eprintln!("pipe-sign requires: <key>");
+            if args.len() < 3 && env::var("CRYPTO_GUARD_KEY").is_err() {
+                eprintln!("pipe-sign requires: <key> (or set CRYPTO_GUARD_KEY env var)");
                 process::exit(1);
             }
+            let key = resolve_key(args.get(2).cloned().unwrap_or_default());
             let mut input = String::new();
             io::stdin().read_to_string(&mut input).expect("failed to read stdin");
             let input = input.trim_end_matches('\n');
-            println!("{}", sign_hex(&args[2], input));
+            println!("{}", sign_hex(&key, input));
         }
 
         "help" | "--help" | "-h" => {

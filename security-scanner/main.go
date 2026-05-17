@@ -17,6 +17,7 @@ package main
 
 import (
         "bytes"
+        "context"
         "crypto/hmac"
         "crypto/sha256"
         "crypto/tls"
@@ -25,13 +26,16 @@ import (
         "encoding/hex"
         "encoding/json"
         "fmt"
+        "io"
         "log"
         "math"
         "net/http"
         "os"
+        "os/signal"
         "strings"
         "sync"
         "sync/atomic"
+        "syscall"
         "time"
 )
 
@@ -162,7 +166,6 @@ func verifySignature(payload []byte, sig string) bool {
 
 func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
         return func(w http.ResponseWriter, req *http.Request) {
-                // Skip auth in dev mode
                 if os.Getenv("SCANNER_DEV_MODE") == "true" {
                         next(w, req)
                         return
@@ -172,12 +175,22 @@ func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
                         writeError(w, http.StatusUnauthorized, "missing X-Scanner-Signature header")
                         return
                 }
-                // Read body for verification without consuming it
+
+                // Read body for signature verification
+                body, readErr := io.ReadAll(req.Body)
+                req.Body.Close()
+                if readErr != nil {
+                        writeError(w, http.StatusInternalServerError, "failed to read request body")
+                        return
+                }
+                req.Body = io.NopCloser(bytes.NewReader(body))
+
+                bodyHash := sha256.Sum256(body)
                 var buf strings.Builder
                 buf.WriteString(req.Method + ":" + req.URL.Path)
+                buf.WriteString(":" + hex.EncodeToString(bodyHash[:]))
                 if ts := req.Header.Get("X-Scanner-Timestamp"); ts != "" {
                         buf.WriteString(":" + ts)
-                        // Reject stale requests (> 5 min)
                         t, err := time.Parse(time.RFC3339, ts)
                         if err != nil || time.Since(t) > 5*time.Minute {
                                 writeError(w, http.StatusUnauthorized, "stale or invalid timestamp")
@@ -472,6 +485,12 @@ func handleMultimodalScan(w http.ResponseWriter, req *http.Request) {
 		raw = []byte(body.Content)
 	}
 
+	// Enforce size limit on multimodal input (same as handleScan: 1MB)
+	if len(raw) > 1_048_576 {
+		writeError(w, http.StatusRequestEntityTooLarge, "multimodal content too large (max 1MB)")
+		return
+	}
+
 	extracted, err := extractText(raw, body.ContentType)
 	if err != nil {
 		totalScans.Add(1)
@@ -495,10 +514,6 @@ func handleMultimodalScan(w http.ResponseWriter, req *http.Request) {
 	if extracted.Text == "" {
 		log.Printf("[multimodal] no text extracted from %s", body.ContentType)
 	}
-
-	scanReq := ScanRequest{Content: extracted.Text, Context: body.Context}
-	var buf bytes.Buffer
-	json.NewEncoder(&buf).Encode(scanReq)
 
 	sr := ScanRequest{Content: extracted.Text, Context: body.Context}
 	handleScanWithRequest(w, sr, extracted)
@@ -852,7 +867,12 @@ func main() {
                 log.Println("[boot] ⚠ HMAC auth DISABLED — dev mode active")
         }
 
+        initTracing()
         mux := http.NewServeMux()
+
+        // Wrap entire mux with tracing middleware when enabled
+        var handler http.Handler = mux
+        handler = tracingMiddleware(handler)
 
         scanChain := []func(http.HandlerFunc) http.HandlerFunc{
                 authMiddleware,
@@ -874,27 +894,43 @@ func main() {
 
         srv := &http.Server{
                 Addr:         fmt.Sprintf(":%s", port),
-                Handler:      mux,
+                Handler:      handler,
                 ReadTimeout:  15 * time.Second,
                 WriteTimeout: 15 * time.Second,
                 IdleTimeout:  60 * time.Second,
         }
 
-        tlsCert := strings.TrimSpace(os.Getenv("SCANNER_TLS_CERT_FILE"))
-        tlsKey := strings.TrimSpace(os.Getenv("SCANNER_TLS_KEY_FILE"))
-        if tlsCert != "" && tlsKey != "" {
-                tlsCfg, err := scannerTLSConfig()
-                if err != nil {
-                        log.Fatalf("[fatal] TLS: %v", err)
+        go func() {
+                tlsCert := strings.TrimSpace(os.Getenv("SCANNER_TLS_CERT_FILE"))
+                tlsKey := strings.TrimSpace(os.Getenv("SCANNER_TLS_KEY_FILE"))
+                if tlsCert != "" && tlsKey != "" {
+                        tlsCfg, err := scannerTLSConfig()
+                        if err != nil {
+                                log.Fatalf("[fatal] TLS: %v", err)
+                        }
+                        srv.TLSConfig = tlsCfg
+                        log.Printf("[boot] Listening with TLS on :%s (mtls=%v, dev_mode=%s)",
+                                port, tlsCfg.ClientAuth == tls.RequireAndVerifyClientCert, os.Getenv("SCANNER_DEV_MODE"))
+                        if err := srv.ListenAndServeTLS(tlsCert, tlsKey); err != nil && err != http.ErrServerClosed {
+                                log.Fatalf("[fatal] %v", err)
+                        }
+                } else {
+                        log.Printf("[boot] Listening on :%s (dev_mode=%s)", port, os.Getenv("SCANNER_DEV_MODE"))
+                        if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+                                log.Fatalf("[fatal] %v", err)
+                        }
                 }
-                srv.TLSConfig = tlsCfg
-                log.Printf("[boot] Listening with TLS on :%s (mtls=%v, dev_mode=%s)",
-                        port, tlsCfg.ClientAuth == tls.RequireAndVerifyClientCert, os.Getenv("SCANNER_DEV_MODE"))
-                log.Fatal(srv.ListenAndServeTLS(tlsCert, tlsKey))
-        }
+        }()
 
-        log.Printf("[boot] Listening on :%s (dev_mode=%s)", port, os.Getenv("SCANNER_DEV_MODE"))
-        if err := srv.ListenAndServe(); err != nil {
-                log.Fatalf("[fatal] %v", err)
+        // Graceful shutdown
+        quit := make(chan os.Signal, 1)
+        signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+        <-quit
+        log.Println("[shutdown] received signal, shutting down...")
+        ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+        defer cancel()
+        if err := srv.Shutdown(ctx); err != nil {
+                log.Fatalf("[shutdown] forced: %v", err)
         }
+        log.Println("[shutdown] server stopped cleanly")
 }

@@ -7,6 +7,7 @@ import os
 import json
 from flask import Flask, request, jsonify
 
+from auth import require_auth, require_auth_or_key, rate_limit
 from model import detector, compute_features, LSTMAnomalyDetector, FEATURE_COLS
 
 from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_features, LSTMTimeSeriesForecaster, FEATURE_COLS as COST_FEATURE_COLS
@@ -28,6 +29,8 @@ def health():
 
 
 @app.route("/api/analyze", methods=["POST"])
+@rate_limit
+@require_auth
 def analyze():
     """
     Score a single session for anomaly probability.
@@ -76,6 +79,8 @@ def analyze():
 
 
 @app.route("/api/train", methods=["POST"])
+@rate_limit
+@require_auth_or_key
 def train():
     """
     Train or fine-tune the LSTM model on historical session data.
@@ -142,6 +147,8 @@ COST_FORECAST_MODELS: dict[str, LSTMTimeSeriesForecaster] = {"default": cost_for
 
 
 @app.route("/api/cost-forecast/predict", methods=["POST"])
+@rate_limit
+@require_auth
 def cost_forecast_predict():
     data = request.get_json(silent=True) or {}
     if not data.get("daily_records"):
@@ -153,6 +160,7 @@ def cost_forecast_predict():
 
 
 @app.route("/api/cost-forecast/train", methods=["POST"])
+@require_auth_or_key
 def cost_forecast_train():
     data = request.get_json(silent=True) or {}
     series_list = data.get("series", [])

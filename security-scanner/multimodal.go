@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"bytes"
 	"encoding/base64"
 	"fmt"
@@ -10,7 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
+
+var multimodalCmdTimeout = 30 * time.Second
 
 type ExtractedText struct {
 	Text      string `json:"text"`
@@ -78,10 +82,15 @@ func extractImageText(content []byte) (*ExtractedText, error) {
 	}
 
 	outPath := tmpPath + "-out"
-	cmd := exec.Command(tesseractPath, tmpPath, outPath, "--psm", "6")
+	ctx, cancel := context.WithTimeout(context.Background(), multimodalCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tesseractPath, tmpPath, outPath, "--psm", "6")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("tesseract timed out after %v", multimodalCmdTimeout)
+		}
 		return nil, fmt.Errorf("tesseract failed: %w (stderr: %s)", err, stderr.String())
 	}
 
@@ -130,10 +139,15 @@ func extractPDFText(content []byte) (*ExtractedText, error) {
 	outPath := tmpPath + ".txt"
 	defer os.Remove(outPath)
 
-	cmd := exec.Command(pdftotextPath, tmpPath, outPath)
+	ctx, cancel := context.WithTimeout(context.Background(), multimodalCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pdftotextPath, tmpPath, outPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("pdftotext timed out after %v", multimodalCmdTimeout)
+		}
 		return nil, fmt.Errorf("pdftotext failed: %w (stderr: %s)", err, stderr.String())
 	}
 
@@ -148,34 +162,8 @@ func extractPDFText(content []byte) (*ExtractedText, error) {
 	}, nil
 }
 
-func extractPDFTextGo(content []byte) (*ExtractedText, error) {
-	rd := bytes.NewReader(content)
-	r, err := zip.NewReader(rd, int64(len(content)))
-	if err != nil {
-		return nil, fmt.Errorf("not a valid PDF/zip: %w", err)
-	}
-
-	var textParts []string
-	for _, f := range r.File {
-		if strings.HasSuffix(f.Name, ".xml") {
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			data, _ := io.ReadAll(rc)
-			rc.Close()
-			textParts = append(textParts, extractTextFromXML(string(data)))
-		}
-	}
-
-	if len(textParts) == 0 {
-		return nil, fmt.Errorf("pdftotext not available and Go fallback failed")
-	}
-
-	return &ExtractedText{
-		Text:   strings.Join(textParts, "\n"),
-		Format: "pdf",
-	}, nil
+func extractPDFTextGo(_ []byte) (*ExtractedText, error) {
+	return nil, fmt.Errorf("pdftotext binary not available — install poppler-utils or set PATH")
 }
 
 func extractDOCXText(content []byte) (*ExtractedText, error) {

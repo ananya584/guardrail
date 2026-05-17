@@ -209,7 +209,10 @@ async fn put_secret(
     let plain = body.plaintext.clone();
     let id_clone = id.clone();
     match tokio::task::spawn_blocking(move || db_put(&c, &id_clone, &plain)).await {
-        Ok(Ok(())) => (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response(),
+        Ok(Ok(())) => {
+            info!(target: "vault_audit", action = "put", %id, "secret stored");
+            (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response()
+        }
         Ok(Err(e)) => {
             warn!(error = %e, "put_secret failed");
             (
@@ -244,7 +247,10 @@ async fn get_secret(
     let c = cfg.clone();
     let id_clone = id.clone();
     match tokio::task::spawn_blocking(move || db_get(&c, &id_clone)).await {
-        Ok(Ok(plaintext)) => (StatusCode::OK, Json(SecretResponse { plaintext })).into_response(),
+        Ok(Ok(plaintext)) => {
+            info!(target: "vault_audit", action = "get", %id, "secret accessed");
+            (StatusCode::OK, Json(SecretResponse { plaintext })).into_response()
+        }
         Ok(Err(e)) if e == "not found" => {
             (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response()
         }
@@ -282,7 +288,10 @@ async fn delete_secret(
     let c = cfg.clone();
     let id_clone = id.clone();
     match tokio::task::spawn_blocking(move || db_delete(&c, &id_clone)).await {
-        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(true)) => {
+            info!(target: "vault_audit", action = "delete", %id, "secret deleted");
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(Ok(false)) => {
             (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response()
         }
