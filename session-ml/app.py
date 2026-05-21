@@ -21,6 +21,8 @@ from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_
 
 from xgb_model import classifier as xgb_classifier, extract_xgb_features, XGBThreatClassifier
 
+from ensemble import ensemble as ensemble_engine, EnsembleFusion
+
 app = Flask(__name__)
 
 SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
@@ -33,6 +35,7 @@ def health():
     detector_status = detector.get_boot_status()
     forecaster_status = cost_forecaster.get_boot_status()
     xgb_status = xgb_classifier.get_boot_status()
+    ensemble_status = ensemble_engine.status()
     return jsonify({
         "status": "ok" if detector_status["ready"] else "degraded",
         "model_loaded": detector.model is not None,
@@ -40,6 +43,7 @@ def health():
         "boot_status": detector_status,
         "cost_forecast_boot_status": forecaster_status,
         "xgb_status": xgb_status,
+        "ensemble_status": ensemble_status,
         "feature_cols": FEATURE_COLS,
     })
 
@@ -363,6 +367,125 @@ def xgb_info():
 def xgb_metrics():
     """Return XGBoost training metrics."""
     return jsonify(xgb_classifier.get_metrics())
+
+
+# ── Ensemble Fusion routes ────────────────────────────────────────────
+
+
+@app.route("/api/analyze-ensemble", methods=["POST"])
+@rate_limit
+@require_auth
+def analyze_ensemble():
+    """
+    Run a single activity through all three layers: rules → XGBoost → LSTM → fusion.
+
+    Input:
+      {
+        "activity": { "domain": "...", "method": "POST", "port": 443, ... },
+        "sequence": [ ... ]   # optional: LSTM sequence context
+      }
+
+    Output:
+      {
+        "score": 0.32,
+        "action": "monitor",
+        "rule_score": 0.0,
+        "xgb_score": 0.45,
+        "lstm_score": 0.15,
+        "rule_reasons": [...],
+        "contributions": { "rule": 0.0, "xgb": 0.16, "lstm": 0.07 },
+        "weights": { "rule": 0.2, "xgb": 0.35, "lstm": 0.45 },
+        "top_3_contributors": [["xgb", 0.16], ["lstm", 0.07], ["rule", 0.0]]
+      }
+    """
+    data = request.get_json(silent=True) or {}
+    activity = data.get("activity", data)
+    if not activity or not isinstance(activity, dict):
+        return jsonify({"error": "activity object required"}), 400
+
+    # Layer 1: Rules
+    from ensemble import KNOWN_BLOCK_DOMAINS
+    domain = str(activity.get("domain", "")).lower()
+    if domain in KNOWN_BLOCK_DOMAINS:
+        r_score, r_reasons = ensemble_engine.rule_score(activity)
+        result = ensemble_engine.fuse(rule_score=r_score, xgb_score=0.0, lstm_score=0.0)
+        result["rule_score"] = round(r_score, 4)
+        result["xgb_score"] = 0.0
+        result["lstm_score"] = 0.0
+        result["rule_reasons"] = r_reasons
+        return jsonify(result)
+
+    # Layer 2: XGBoost
+    xgb_score = 0.0
+    if xgb_classifier.ready:
+        try:
+            xgb_feats = extract_xgb_features(activity)
+            xgb_result = xgb_classifier.predict(xgb_feats)
+            xgb_score = xgb_result["score"]
+        except Exception:
+            xgb_score = 0.0
+
+    # Layer 3: LSTM
+    lstm_score = 0.0
+    if detector.ready:
+        try:
+            seq = data.get("sequence", [activity])
+            features = compute_features(seq[0] if isinstance(seq, list) else seq)
+            lstm_score = detector.predict(features)
+        except Exception:
+            lstm_score = 0.0
+
+    # Meta-Fusion
+    result = ensemble_engine.analyze(
+        activity=activity,
+        xgb_score=xgb_score,
+        lstm_score=lstm_score,
+    )
+
+    return jsonify(result)
+
+
+@app.route("/api/ensemble-info", methods=["GET"])
+def ensemble_info():
+    """Return ensemble fusion configuration and per-model readiness."""
+    xgb_status = xgb_classifier.get_boot_status()
+    lstm_status = detector.get_boot_status()
+    return jsonify({
+        "fusion": ensemble_engine.status(),
+        "models": {
+            "rule": {"ready": True, "patterns": 0, "safe_domains": len(ensemble_engine.KNOWN_SAFE_DOMAINS) if hasattr(ensemble_engine, 'KNOWN_SAFE_DOMAINS') else 0},
+            "xgb": xgb_status,
+            "lstm": lstm_status,
+        },
+        "layers": ["rules (fast path)", "xgboost (structural)", "lstm (temporal)", "meta-fusion (weighted avg)"],
+    })
+
+
+@app.route("/api/ensemble-calibrate", methods=["POST"])
+@rate_limit
+@require_auth_or_key
+def ensemble_calibrate():
+    """
+    Calibrate fusion weights via grid search on labelled samples.
+
+    Input:
+      {
+        "samples": [
+          { "rule_score": 0.0, "xgb_score": 0.1, "lstm_score": 0.05, "is_threat": false },
+          ...
+        ]
+      }
+
+    Output:
+      { "calibrated": true, "weights": {...}, "auc": 0.97, "grid_steps": 66 }
+    """
+    data = request.get_json(silent=True) or {}
+    samples = data.get("samples", [])
+    if not samples:
+        return jsonify({"error": "samples array required"}), 400
+
+    result = ensemble_engine.calibrate(samples)
+    return jsonify(result)
 
 
 if __name__ == "__main__":
