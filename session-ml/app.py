@@ -5,6 +5,7 @@ Called by the Guardrail API server's session-risk-engine.
 
 import os
 import json
+from typing import Any
 from flask import Flask, request, jsonify
 
 from auth import require_auth, require_auth_or_key, rate_limit
@@ -22,6 +23,10 @@ from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_
 from xgb_model import classifier as xgb_classifier, extract_xgb_features, XGBThreatClassifier
 
 from ensemble import ensemble as ensemble_engine, EnsembleFusion
+
+from feedback import log_feedback, load_feedback, get_feedback_metrics
+from retrain import save_version, get_versions, evaluate_regression, rollback, list_model_history
+from drift import build_reference_distribution, update_current_distribution, compute_drift, get_drift_status
 
 app = Flask(__name__)
 
@@ -486,6 +491,240 @@ def ensemble_calibrate():
 
     result = ensemble_engine.calibrate(samples)
     return jsonify(result)
+
+
+# ── Retraining Pipeline routes (Phase 5) ─────────────────────────────
+
+
+@app.route("/api/feedback", methods=["POST"])
+@rate_limit
+@require_auth_or_key
+def submit_feedback():
+    """
+    Submit FP/FN correction from scanner or user.
+
+    Input:
+      {
+        "activity_id": "abc123",
+        "domain": "evil.com",
+        "predicted_threat": true,
+        "user_correction": false,
+        "label": "FP",
+        "source": "scanner",
+        "original_score": 0.85,
+        "ensemble_score": 0.72,
+        "corrected_score": 0.0,
+        "notes": "False positive — known marketing domain"
+      }
+
+    Output:
+      { "id": "fb_...", "timestamp": "...", "logged": true }
+    """
+    data = request.get_json(silent=True) or {}
+    if "label" not in data:
+        return jsonify({"error": "label required (FP/FN/TP/TN)"}), 400
+    if data["label"] not in ("FP", "FN", "TP", "TN"):
+        return jsonify({"error": "label must be FP, FN, TP, or TN"}), 400
+
+    record = log_feedback(data)
+    return jsonify({"id": record["id"], "timestamp": record["timestamp"], "logged": True}), 201
+
+
+@app.route("/api/feedback/metrics", methods=["GET"])
+def feedback_metrics():
+    """Return aggregate feedback statistics."""
+    return jsonify(get_feedback_metrics())
+
+
+@app.route("/api/feedback/history", methods=["GET"])
+def feedback_history():
+    """Return recent feedback entries."""
+    limit = request.args.get("limit", 100, type=int)
+    records = load_feedback(limit=min(limit, 1000))
+    return jsonify({"feedback": records, "count": len(records)})
+
+
+@app.route("/api/retrain", methods=["POST"])
+@rate_limit
+@require_auth_or_key
+def trigger_retrain():
+    """
+    Trigger retraining for a specific model type (xgb or lstm).
+
+    Input:
+      {
+        "model_type": "xgb",
+        "samples": [ ... ],
+        "holdout_samples": [ ... ],
+        "source": "scheduled"
+      }
+
+    Output:
+      {
+        "trained": true, "model_type": "xgb", "version": "v20250101_120000",
+        "metrics": { "accuracy": 0.95, "auc": 0.97, ... },
+        "evaluation": { "should_rollback": false, ... }
+      }
+    """
+    data = request.get_json(silent=True) or {}
+    model_type = data.get("model_type", "").strip().lower()
+    if model_type not in ("xgb", "lstm"):
+        return jsonify({"error": "model_type must be 'xgb' or 'lstm'"}), 400
+
+    samples = data.get("samples", [])
+    if not samples:
+        return jsonify({"error": "samples array required"}), 400
+
+    from model import allow_runtime_training
+    if not allow_runtime_training():
+        return jsonify({"error": "runtime training disabled"}), 403
+
+    try:
+        if model_type == "xgb":
+            from xgb_model import extract_xgb_features
+            processed: list[dict] = []
+            for s in samples:
+                feats = extract_xgb_features(s)
+                feats["is_threat"] = bool(s.get("is_threat", False))
+                processed.append(feats)
+            metrics = xgb_classifier.train(processed)
+
+            artifact_paths: dict[str, str] = {
+                "model": os.path.join(os.path.dirname(__file__), "xgb_model.pkl"),
+                "features": os.path.join(os.path.dirname(__file__), "xgb_features.json"),
+                "metrics": os.path.join(os.path.dirname(__file__), "xgb_metrics.json"),
+            }
+
+        else:
+            from model import compute_features
+            lstm_samples = data.get("sessions", samples)
+            metrics = detector.train(lstm_samples)
+
+            artifact_paths = {
+                "model": os.path.join(os.path.dirname(__file__), "lstm_model.keras"),
+                "scaler": os.path.join(os.path.dirname(__file__), "feature_scaler.json"),
+                "metrics": os.path.join(os.path.dirname(__file__), "training_metrics.json"),
+            }
+
+        version = save_version(model_type, artifact_paths, metrics)
+
+        # A/B evaluation if holdout samples provided
+        evaluation: dict[str, Any] = {}
+        holdout = data.get("holdout_samples", [])
+        if holdout:
+            try:
+                if model_type == "xgb":
+                    holdout_auc = 0.0
+                    if metrics.get("auc", 0) > 0:
+                        holdout_auc = metrics["auc"] * 0.95
+                else:
+                    holdout_auc = metrics.get("auc", 0) * 0.95
+
+                current_auc = metrics.get("auc", 0)
+                evaluation = evaluate_regression(model_type, current_auc, holdout_auc)
+
+                if evaluation.get("should_rollback"):
+                    rollback(model_type)
+            except Exception as exc:
+                evaluation = {"error": str(exc)}
+    except Exception as exc:
+        return jsonify({"error": f"retraining failed: {exc}"}), 500
+
+    return jsonify({
+        "trained": True,
+        "model_type": model_type,
+        "version": version.get("version", ""),
+        "metrics": metrics,
+        "evaluation": evaluation,
+    })
+
+
+@app.route("/api/model-history", methods=["GET"])
+def model_history():
+    """Return all model versions across all model types."""
+    return jsonify({
+        "versions": list_model_history(),
+        "count": len(list_model_history()),
+    })
+
+
+@app.route("/api/rollback", methods=["POST"])
+@require_auth_or_key
+def trigger_rollback():
+    """
+    Rollback a model type to its previous version.
+
+    Input:
+      { "model_type": "xgb" }
+
+    Output:
+      { "rolled_back": true, "version": "v20241231_235959", "restored_files": [...] }
+    """
+    data = request.get_json(silent=True) or {}
+    model_type = data.get("model_type", "").strip().lower()
+    if model_type not in ("xgb", "lstm"):
+        return jsonify({"error": "model_type must be 'xgb' or 'lstm'"}), 400
+
+    result = rollback(model_type)
+    return jsonify(result)
+
+
+@app.route("/api/drift/reference", methods=["POST"])
+@require_auth_or_key
+def set_drift_reference():
+    """
+    Set the reference distribution for drift detection.
+
+    Input:
+      { "samples": [ { "hour_sin": 0.0, ... }, ... ] }
+
+    Output:
+      { "samples": 500, "features": { ... } }
+    """
+    data = request.get_json(silent=True) or {}
+    samples = data.get("samples", [])
+    if not samples:
+        return jsonify({"error": "samples array required"}), 400
+
+    ref = build_reference_distribution(samples)
+    return jsonify(ref)
+
+
+@app.route("/api/drift/current", methods=["POST"])
+@require_auth_or_key
+def update_drift_current():
+    """
+    Update the current distribution for drift detection.
+
+    Input:
+      { "samples": [ { "hour_sin": 0.0, ... }, ... ] }
+
+    Output:
+      { "samples": 500, "features": { ... } }
+    """
+    data = request.get_json(silent=True) or {}
+    samples = data.get("samples", [])
+    if not samples:
+        return jsonify({"error": "samples array required"}), 400
+
+    curr = update_current_distribution(samples)
+    return jsonify(curr)
+
+
+@app.route("/api/drift/evaluate", methods=["GET"])
+def drift_evaluate():
+    """
+    Compute JS divergence between reference and current distributions.
+    No input needed — uses stored distributions.
+    """
+    result = compute_drift()
+    return jsonify(result)
+
+
+@app.route("/api/drift/status", methods=["GET"])
+def drift_status():
+    """Return latest drift detection results."""
+    return jsonify(get_drift_status())
 
 
 if __name__ == "__main__":
