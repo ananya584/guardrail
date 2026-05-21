@@ -3,4 +3,5 @@ numpy>=1.26.0,<2.2.0
 pandas==2.2.3
 scikit-learn==1.6.1
 tensorflow==2.19.0
+xgboost==2.1.4
 gunicorn==23.0.0

@@ -19,6 +19,8 @@ from model import (
 
 from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_features, LSTMTimeSeriesForecaster, FEATURE_COLS as COST_FEATURE_COLS
 
+from xgb_model import classifier as xgb_classifier, extract_xgb_features, XGBThreatClassifier
+
 app = Flask(__name__)
 
 SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
@@ -30,12 +32,14 @@ SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
 def health():
     detector_status = detector.get_boot_status()
     forecaster_status = cost_forecaster.get_boot_status()
+    xgb_status = xgb_classifier.get_boot_status()
     return jsonify({
         "status": "ok" if detector_status["ready"] else "degraded",
         "model_loaded": detector.model is not None,
         "model_ready": detector_status["ready"],
         "boot_status": detector_status,
         "cost_forecast_boot_status": forecaster_status,
+        "xgb_status": xgb_status,
         "feature_cols": FEATURE_COLS,
     })
 
@@ -249,6 +253,116 @@ def cost_forecast_info():
     })
 
 
+
+
+# ── XGBoost Threat Classifier routes ──────────────────────────────────
+
+
+@app.route("/api/analyze-xgb", methods=["POST"])
+@rate_limit
+@require_auth
+def analyze_xgb():
+    """
+    Score a single activity entry with XGBoost ensemble.
+    Complements LSTM /api/analyze with static/structural features.
+
+    Input:
+      { "activity": { "domain": "...", "method": "POST", ... } }
+
+    Output:
+      { "score": 0.12, "prediction": "benign", "label": 0 }
+    """
+    if not xgb_classifier.ready:
+        return jsonify({
+            "error": "XGBoost model not ready",
+            "status": xgb_classifier.get_boot_status(),
+        }), 503
+
+    data = request.get_json(silent=True) or {}
+    activity = data.get("activity", data)
+    if not activity or not isinstance(activity, dict):
+        return jsonify({"error": "activity object required"}), 400
+
+    features = extract_xgb_features(activity)
+    try:
+        result = xgb_classifier.predict(features)
+    except ModelNotReadyError as err:
+        return jsonify({"error": str(err)}), 503
+
+    return jsonify(result)
+
+
+@app.route("/api/train-xgb", methods=["POST"])
+@rate_limit
+@require_auth_or_key
+def train_xgb():
+    """
+    Train XGBoost on historical activity data with labels.
+
+    Input:
+      { "samples": [
+          { "domain": "...", "method": "POST", "is_threat": false, ... },
+          ...
+        ],
+        "overwrite": false
+      }
+
+    Output:
+      { "trained": true, "samples": 42, "accuracy": 0.95, "auc": 0.98, ... }
+    """
+    data = request.get_json(silent=True) or {}
+    samples = data.get("samples", [])
+    if not samples:
+        return jsonify({"error": "samples array required"}), 400
+    if not allow_runtime_training():
+        return jsonify({"error": "runtime training disabled"}), 403
+
+    processed = []
+    for s in samples:
+        if "is_threat" not in s:
+            return jsonify({"error": "each sample requires is_threat boolean"}), 400
+        feats = extract_xgb_features(s)
+        feats["is_threat"] = s["is_threat"]
+        processed.append(feats)
+
+    try:
+        result = xgb_classifier.train(processed)
+    except Exception as err:
+        return jsonify({"error": str(err)}), 500
+
+    return jsonify(result)
+
+
+@app.route("/api/xgb-info", methods=["GET"])
+def xgb_info():
+    """Return XGBoost model metadata and feature schema."""
+    return jsonify({
+        "model_loaded": xgb_classifier.model is not None,
+        "model_ready": xgb_classifier.ready,
+        "status": xgb_classifier.get_boot_status(),
+        "categorical_features": [
+            "domain_cat", "method", "platform", "routing_mode",
+        ],
+        "numeric_features": [
+            "hour_sin", "hour_cos", "day_sin", "day_cos",
+            "is_weekend", "content_len_log", "tls_version_score",
+            "threat_history_count", "app_name_known", "port_443",
+            "port_80", "previous_blocked",
+        ],
+        "algorithm": "XGBClassifier (binary:logistic)",
+        "hyperparameters": {
+            "n_estimators": 100,
+            "max_depth": 6,
+            "learning_rate": 0.1,
+            "scale_pos_weight": 3.0,
+        },
+    })
+
+
+@app.route("/api/xgb-metrics", methods=["GET"])
+def xgb_metrics():
+    """Return XGBoost training metrics."""
+    return jsonify(xgb_classifier.get_metrics())
 
 
 if __name__ == "__main__":
