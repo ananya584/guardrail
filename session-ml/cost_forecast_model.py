@@ -1,4 +1,3 @@
-import numpy as np
 import json
 import os
 from typing import Any
@@ -26,12 +25,52 @@ FEATURE_COLS = [
 
 SEQUENCE_LENGTH = 30
 
+PRODUCTION_ENV_NAMES = {"prod", "production"}
+
+
+def resolve_bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def session_ml_runtime_env() -> str:
+    return os.environ.get("SESSION_ML_RUNTIME_ENV", os.environ.get("APP_ENV", "development")).strip().lower()
+
+
+def is_production_runtime() -> bool:
+    return session_ml_runtime_env() in PRODUCTION_ENV_NAMES
+
+
+def allow_seed_bootstrap() -> bool:
+    return resolve_bool_env("SESSION_ML_ALLOW_SEED_BOOTSTRAP", not is_production_runtime())
+
+
+def skip_tensorflow_build() -> bool:
+    return resolve_bool_env("SESSION_ML_SKIP_TF_BUILD", False)
+
+
+class ModelNotReadyError(RuntimeError):
+    pass
+
+
+def np_module() -> Any:
+    import numpy as np
+    return np
+
 
 class LSTMTimeSeriesForecaster:
-    def __init__(self) -> None:
+    def __init__(self, *, build_model: bool = True) -> None:
         self.model: Any = None
         self.scaler: dict[str, Any] = {}
-        self._build_model()
+        self.ready = False
+        self.ready_reason = "model not initialized"
+        if build_model and not skip_tensorflow_build():
+            self._build_model()
+            self.ready_reason = "model graph initialized"
+        elif skip_tensorflow_build():
+            self.ready_reason = "tensorflow build skipped by environment"
 
     def _build_model(self) -> None:
         import tensorflow as tf
@@ -51,8 +90,10 @@ class LSTMTimeSeriesForecaster:
             metrics=["mae"],
         )
         self.model = model
+        self.ready = True
 
-    def preprocess(self, features: list[dict[str, float]]) -> np.ndarray:
+    def preprocess(self, features: list[dict[str, float]]) -> Any:
+        np = np_module()
         df = np.array([[f.get(c, 0.0) for c in FEATURE_COLS] for f in features])
         if self.scaler.get("mean"):
             mean = np.array(self.scaler["mean"])
@@ -65,14 +106,20 @@ class LSTMTimeSeriesForecaster:
         return df[-SEQUENCE_LENGTH:].reshape(1, SEQUENCE_LENGTH, len(FEATURE_COLS))
 
     def predict(self, features: list[dict[str, float]]) -> float:
-        if self.model is None:
-            return 0.0
+        if self.model is None or not self.ready:
+            raise ModelNotReadyError(self.ready_reason)
         X = self.preprocess(features)
         forecast = float(self.model.predict(X, verbose=0)[0][0])
         return round(forecast, 4)
 
     def train(self, data: list[dict[str, Any]]) -> dict[str, float]:
         import tensorflow as tf
+        np = np_module()
+
+        if self.model is None:
+            if skip_tensorflow_build():
+                raise ModelNotReadyError("tensorflow build skipped; cannot train model")
+            self._build_model()
 
         sequences = []
         targets = []
@@ -122,15 +169,33 @@ class LSTMTimeSeriesForecaster:
 
     def load(self) -> bool:
         if os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH):
+            if skip_tensorflow_build():
+                self.ready = False
+                self.ready_reason = "tensorflow build skipped; unable to load model artifacts"
+                return False
             import tensorflow as tf
             self.model = tf.keras.models.load_model(MODEL_PATH)
             with open(SCALER_PATH) as f:
                 self.scaler = json.load(f)
+            self.ready = True
+            self.ready_reason = "loaded model artifacts"
             return True
+        self.ready = False
+        self.ready_reason = "model artifacts not found"
         return False
+
+    def get_boot_status(self) -> dict[str, Any]:
+        return {
+            "ready": self.ready and self.model is not None,
+            "reason": self.ready_reason,
+            "runtime_env": session_ml_runtime_env(),
+            "seed_bootstrap_allowed": allow_seed_bootstrap(),
+            "artifacts_present": os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH),
+        }
 
 
 def compute_forecast_features(usage_data: dict) -> list[dict[str, float]]:
+    np = np_module()
     daily_records = usage_data.get("daily_records", []) or []
     if not daily_records:
         return [{}]
@@ -172,8 +237,25 @@ SEED_SERIES = [
 ]
 
 
-forecaster = LSTMTimeSeriesForecaster()
-if not forecaster.load():
-    print("No pre-trained LSTM forecast model found. Training on seed data...")
-    result = forecaster.train(SEED_SERIES)
-    print(f"Seed training complete: {json.dumps(result, indent=2)}")
+def initialize_forecaster() -> LSTMTimeSeriesForecaster:
+    runtime_forecaster = LSTMTimeSeriesForecaster()
+    if runtime_forecaster.load():
+        return runtime_forecaster
+
+    if allow_seed_bootstrap():
+        print("No pre-trained LSTM forecast model found. Training on seed data...")
+        try:
+            result = runtime_forecaster.train(SEED_SERIES)
+        except ModelNotReadyError as err:
+            runtime_forecaster.ready = False
+            runtime_forecaster.ready_reason = f"seed bootstrap failed: {err}"
+            return runtime_forecaster
+        print(f"Seed training complete: {json.dumps(result, indent=2)}")
+        return runtime_forecaster
+
+    runtime_forecaster.ready = False
+    runtime_forecaster.ready_reason = "model artifacts missing; seed bootstrap disabled"
+    return runtime_forecaster
+
+
+forecaster = initialize_forecaster()

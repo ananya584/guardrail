@@ -8,7 +8,14 @@ import json
 from flask import Flask, request, jsonify
 
 from auth import require_auth, require_auth_or_key, rate_limit
-from model import detector, compute_features, LSTMAnomalyDetector, FEATURE_COLS
+from model import (
+    detector,
+    compute_features,
+    LSTMAnomalyDetector,
+    FEATURE_COLS,
+    ModelNotReadyError,
+    allow_runtime_training,
+)
 
 from cost_forecast_model import forecaster as cost_forecaster, compute_forecast_features, LSTMTimeSeriesForecaster, FEATURE_COLS as COST_FEATURE_COLS
 
@@ -21,10 +28,32 @@ SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
 
 @app.route("/api/health", methods=["GET"])
 def health():
+    detector_status = detector.get_boot_status()
+    forecaster_status = cost_forecaster.get_boot_status()
     return jsonify({
-        "status": "ok",
+        "status": "ok" if detector_status["ready"] else "degraded",
         "model_loaded": detector.model is not None,
+        "model_ready": detector_status["ready"],
+        "boot_status": detector_status,
+        "cost_forecast_boot_status": forecaster_status,
         "feature_cols": FEATURE_COLS,
+    })
+
+
+@app.route("/api/ready", methods=["GET"])
+def ready():
+    detector_status = detector.get_boot_status()
+    if not detector_status["ready"]:
+        return jsonify({
+            "status": "not_ready",
+            "component": "session-anomaly-detector",
+            "boot_status": detector_status,
+        }), 503
+
+    return jsonify({
+        "status": "ready",
+        "component": "session-anomaly-detector",
+        "boot_status": detector_status,
     })
 
 
@@ -59,9 +88,21 @@ def analyze():
 
     model_name = data.get("model", "default")
     mdl = SUPPORTED_MODELS.get(model_name, detector)
+    if not mdl.get_boot_status()["ready"]:
+        return jsonify({
+            "error": "model not ready",
+            "boot_status": mdl.get_boot_status(),
+        }), 503
 
     features = compute_features(data)
-    anomaly_score = mdl.predict(features)
+    try:
+        anomaly_score = mdl.predict(features)
+    except ModelNotReadyError as err:
+        return jsonify({
+            "error": "model not ready",
+            "reason": str(err),
+            "boot_status": mdl.get_boot_status(),
+        }), 503
 
     reasons = []
     if anomaly_score > 0.75:
@@ -101,6 +142,8 @@ def train():
     sessions = data.get("sessions", [])
     if not sessions:
         return jsonify({"error": "sessions array required"}), 400
+    if not allow_runtime_training():
+        return jsonify({"error": "runtime training disabled"}), 403
 
     model_name = data.get("model", "default")
     if model_name not in SUPPORTED_MODELS:
@@ -109,7 +152,10 @@ def train():
     else:
         mdl = SUPPORTED_MODELS[model_name]
 
-    result = mdl.train(sessions)
+    try:
+        result = mdl.train(sessions)
+    except ModelNotReadyError as err:
+        return jsonify({"error": str(err)}), 503
     return jsonify(result)
 
 
@@ -134,6 +180,8 @@ def model_info():
     """Return model metadata."""
     return jsonify({
         "model_loaded": detector.model is not None,
+        "model_ready": detector.get_boot_status()["ready"],
+        "boot_status": detector.get_boot_status(),
         "feature_count": len(FEATURE_COLS),
         "sequence_length": 10,
         "architecture": "LSTM(64)-LSTM(32)-Dense(16)-Dense(1)",
@@ -154,8 +202,16 @@ def cost_forecast_predict():
     if not data.get("daily_records"):
         return jsonify({"error": "daily_records array required"}), 400
     mdl = COST_FORECAST_MODELS.get(data.get("model", "default"), cost_forecaster)
+    if not mdl.get_boot_status()["ready"]:
+        return jsonify({
+            "error": "forecast model not ready",
+            "boot_status": mdl.get_boot_status(),
+        }), 503
     features = compute_forecast_features(data)
-    forecast = mdl.predict(features)
+    try:
+        forecast = mdl.predict(features)
+    except Exception as err:
+        return jsonify({"error": str(err), "boot_status": mdl.get_boot_status()}), 503
     return jsonify({"forecast": forecast, "model": data.get("model", "default")})
 
 
@@ -166,19 +222,26 @@ def cost_forecast_train():
     series_list = data.get("series", [])
     if not series_list:
         return jsonify({"error": "series array required"}), 400
+    if not allow_runtime_training():
+        return jsonify({"error": "runtime training disabled"}), 403
     name = data.get("model", "default")
     if name not in COST_FORECAST_MODELS:
         mdl = LSTMTimeSeriesForecaster()
         COST_FORECAST_MODELS[name] = mdl
     else:
         mdl = COST_FORECAST_MODELS[name]
-    return jsonify(mdl.train(series_list))
+    try:
+        return jsonify(mdl.train(series_list))
+    except Exception as err:
+        return jsonify({"error": str(err)}), 503
 
 
 @app.route("/api/cost-forecast/info", methods=["GET"])
 def cost_forecast_info():
     return jsonify({
         "model_loaded": cost_forecaster.model is not None,
+        "model_ready": cost_forecaster.get_boot_status()["ready"],
+        "boot_status": cost_forecaster.get_boot_status(),
         "feature_count": len(COST_FEATURE_COLS),
         "sequence_length": 30,
         "architecture": "LSTM(64)-LSTM(32)-Dense(16)-Dense(1)",

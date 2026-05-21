@@ -3,7 +3,6 @@ LSTM-based behavioral anomaly detection for user sessions.
 Trains on session feature vectors and scores new sessions for anomaly probability.
 """
 
-import numpy as np
 import json
 import os
 from typing import Any
@@ -32,13 +31,57 @@ FEATURE_COLS = [
 
 SEQUENCE_LENGTH = 10  # number of time steps per prediction
 
+PRODUCTION_ENV_NAMES = {"prod", "production"}
+
+
+def resolve_bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def session_ml_runtime_env() -> str:
+    return os.environ.get("SESSION_ML_RUNTIME_ENV", os.environ.get("APP_ENV", "development")).strip().lower()
+
+
+def is_production_runtime() -> bool:
+    return session_ml_runtime_env() in PRODUCTION_ENV_NAMES
+
+
+def allow_seed_bootstrap() -> bool:
+    return resolve_bool_env("SESSION_ML_ALLOW_SEED_BOOTSTRAP", not is_production_runtime())
+
+
+def allow_runtime_training() -> bool:
+    return resolve_bool_env("SESSION_ML_ALLOW_RUNTIME_TRAINING", not is_production_runtime())
+
+
+def skip_tensorflow_build() -> bool:
+    return resolve_bool_env("SESSION_ML_SKIP_TF_BUILD", False)
+
+
+class ModelNotReadyError(RuntimeError):
+    pass
+
+
+def np_module() -> Any:
+    import numpy as np
+    return np
+
 
 class LSTMAnomalyDetector:
-    def __init__(self) -> None:
+    def __init__(self, *, build_model: bool = True) -> None:
         self.model: Any = None
         self.scaler: dict[str, Any] = {}
         self._cached_metrics: dict[str, Any] = {}
-        self._build_model()
+        self.ready = False
+        self.ready_reason = "model not initialized"
+        if build_model and not skip_tensorflow_build():
+            self._build_model()
+            self.ready_reason = "model graph initialized"
+        elif skip_tensorflow_build():
+            self.ready_reason = "tensorflow build skipped by environment"
 
     def _build_model(self) -> None:
         import tensorflow as tf
@@ -58,8 +101,10 @@ class LSTMAnomalyDetector:
             metrics=["accuracy", tf.keras.metrics.AUC(name="auc")],
         )
         self.model = model
+        self.ready = True
 
-    def preprocess(self, features: list[dict[str, float]]) -> np.ndarray:
+    def preprocess(self, features: list[dict[str, float]]) -> Any:
+        np = np_module()
         df = np.array([[f.get(c, 0.0) for c in FEATURE_COLS] for f in features])
         if self.scaler.get("mean"):
             mean = np.array(self.scaler["mean"])
@@ -72,14 +117,20 @@ class LSTMAnomalyDetector:
         return df[-SEQUENCE_LENGTH:].reshape(1, SEQUENCE_LENGTH, len(FEATURE_COLS))
 
     def predict(self, features: list[dict[str, float]]) -> float:
-        if self.model is None:
-            return 0.0
+        if self.model is None or not self.ready:
+            raise ModelNotReadyError(self.ready_reason)
         X = self.preprocess(features)
         prob = float(self.model.predict(X, verbose=0)[0][0])
         return round(prob, 4)
 
     def train(self, data: list[dict[str, Any]]) -> dict[str, float]:
         import tensorflow as tf
+        np = np_module()
+
+        if self.model is None:
+            if skip_tensorflow_build():
+                raise ModelNotReadyError("tensorflow build skipped; cannot train model")
+            self._build_model()
 
         sequences = []
         labels = []
@@ -132,10 +183,16 @@ class LSTMAnomalyDetector:
         with open(METRICS_PATH, "w") as f:
             json.dump(metrics, f)
         self._cached_metrics = metrics
+        self.ready = True
+        self.ready_reason = "trained model ready"
         return metrics
 
     def load(self) -> bool:
         if os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH):
+            if skip_tensorflow_build():
+                self.ready = False
+                self.ready_reason = "tensorflow build skipped; unable to load model artifacts"
+                return False
             import tensorflow as tf
             self.model = tf.keras.models.load_model(MODEL_PATH)
             with open(SCALER_PATH) as f:
@@ -143,7 +200,11 @@ class LSTMAnomalyDetector:
             if os.path.exists(METRICS_PATH):
                 with open(METRICS_PATH) as f:
                     self._cached_metrics = json.load(f)
+            self.ready = True
+            self.ready_reason = "loaded model artifacts"
             return True
+        self.ready = False
+        self.ready_reason = "model artifacts not found"
         return False
 
     def get_metrics(self) -> dict[str, Any]:
@@ -153,6 +214,16 @@ class LSTMAnomalyDetector:
             "epochs": 0,
             "val_accuracy": 0,
             "val_auc": 0,
+        }
+
+    def get_boot_status(self) -> dict[str, Any]:
+        return {
+            "ready": self.ready and self.model is not None,
+            "reason": self.ready_reason,
+            "runtime_env": session_ml_runtime_env(),
+            "seed_bootstrap_allowed": allow_seed_bootstrap(),
+            "runtime_training_allowed": allow_runtime_training(),
+            "artifacts_present": os.path.exists(MODEL_PATH) and os.path.exists(SCALER_PATH),
         }
 
 
@@ -169,6 +240,7 @@ def compute_features(session_data: dict) -> list[dict[str, float]]:
     pages = session_data.get("pages_visited", []) or []
     actions = session_data.get("recent_actions", []) or []
 
+    np = np_module()
     request_rate = request_count / duration_min
     page_diversity = len(set(pages))
     action_frequency = len(actions) / duration_min if duration_min > 0 else 0
@@ -215,8 +287,25 @@ SEED_SESSIONS = [
 ]
 
 
-detector = LSTMAnomalyDetector()
-if not detector.load():
-    print("No pre-trained LSTM anomaly model found. Training on seed data...")
-    result = detector.train(SEED_SESSIONS)
-    print(f"Seed training complete: {json.dumps(result, indent=2)}")
+def initialize_detector() -> LSTMAnomalyDetector:
+    runtime_detector = LSTMAnomalyDetector()
+    if runtime_detector.load():
+        return runtime_detector
+
+    if allow_seed_bootstrap():
+        print("No pre-trained LSTM anomaly model found. Training on seed data...")
+        try:
+            result = runtime_detector.train(SEED_SESSIONS)
+        except ModelNotReadyError as err:
+            runtime_detector.ready = False
+            runtime_detector.ready_reason = f"seed bootstrap failed: {err}"
+            return runtime_detector
+        print(f"Seed training complete: {json.dumps(result, indent=2)}")
+        return runtime_detector
+
+    runtime_detector.ready = False
+    runtime_detector.ready_reason = "model artifacts missing; seed bootstrap disabled"
+    return runtime_detector
+
+
+detector = initialize_detector()

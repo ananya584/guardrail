@@ -57,6 +57,7 @@ var (
 	proxyPort       = "3009"
 	guardrailAPI    = "http://127.0.0.1:3000"
 	scannerURL      = "http://127.0.0.1:8080"
+	sessionMLURL    = ""
 	wgInterface     = "wg0"
 	vpnSubnet       = "10.254.0.0/24"
 	vpnServerIP     = "10.254.0.1"
@@ -68,6 +69,7 @@ var (
 var (
 	serverPublicIP string
 	aiDomains      = loadAIDomains()
+	serviceAPIKey  string
 )
 
 func init() {
@@ -88,6 +90,10 @@ func init() {
 	if u := os.Getenv("SCANNER_URL"); u != "" {
 		scannerURL = u
 	}
+	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("SESSION_ML_URL")), "/"); u != "" {
+		sessionMLURL = u
+	}
+	serviceAPIKey = strings.TrimSpace(os.Getenv("SERVICE_API_KEY"))
 }
 
 // ─────────────────────────────────────────────
@@ -95,23 +101,63 @@ func init() {
 // ─────────────────────────────────────────────
 
 type Device struct {
-	PublicKey      string    `json:"publicKey"`
-	PrivateKey     string    `json:"-"` // never serialized
-	PresharedKey   string    `json:"-"`
-	VPNIP          string    `json:"vpnIP"`
-	Name           string    `json:"name"`
-	Owner          string    `json:"owner"`
-	Platform       string    `json:"platform"` // ios, android
-	EnrolledAt     time.Time `json:"enrolledAt"`
-	LastSeenAt     time.Time `json:"lastSeenAt"`
-	Blocked        bool      `json:"blocked"`
-	ActivityCount  int       `json:"activityCount"`
+	PublicKey     string        `json:"publicKey"`
+	PrivateKey    string        `json:"-"` // never serialized
+	PresharedKey  string        `json:"-"`
+	VPNIP         string        `json:"vpnIP"`
+	Name          string        `json:"name"`
+	Owner         string        `json:"owner"`
+	Platform      string        `json:"platform"` // ios, android
+	RoutingPolicy RoutingPolicy `json:"routingPolicy"`
+	EnrolledAt    time.Time     `json:"enrolledAt"`
+	LastSeenAt    time.Time     `json:"lastSeenAt"`
+	Blocked       bool          `json:"blocked"`
+	ActivityCount int           `json:"activityCount"`
+}
+
+type RoutingPolicy struct {
+	Mode                  string   `json:"mode"`
+	AllowedCIDRs          []string `json:"allowedCidrs,omitempty"`
+	ExcludedCIDRs         []string `json:"excludedCidrs,omitempty"`
+	AssociatedDomains     []string `json:"associatedDomains,omitempty"`
+	IncludedApplications  []string `json:"includedApplications,omitempty"`
+	ExcludedApplications  []string `json:"excludedApplications,omitempty"`
+	RequiresPlatformScope bool     `json:"requiresPlatformScope"`
+	Notes                 []string `json:"notes,omitempty"`
+}
+
+type EnrollmentRequest struct {
+	Name          string         `json:"name"`
+	Owner         string         `json:"owner"`
+	Platform      string         `json:"platform"`
+	RoutingPolicy *RoutingPolicy `json:"routingPolicy,omitempty"`
+}
+
+type RoutingPolicyUpdateRequest struct {
+	RoutingPolicy *RoutingPolicy `json:"routingPolicy"`
+}
+
+type PlatformGuidance struct {
+	Platform              string   `json:"platform"`
+	RoutingMode           string   `json:"routingMode"`
+	CanUseWireGuardConfig bool     `json:"canUseWireGuardConfig"`
+	RequiresMDMOrNE       bool     `json:"requiresMdmOrNetworkExtension"`
+	SupportsPerAppVPN     bool     `json:"supportsPerAppVpn"`
+	RecommendedDeployment string   `json:"recommendedDeployment"`
+	RecommendedAppScope   string   `json:"recommendedAppScope"`
+	AllowedCIDRs          []string `json:"allowedCidrs,omitempty"`
+	AssociatedDomains     []string `json:"associatedDomains,omitempty"`
+	IncludedApplications  []string `json:"includedApplications,omitempty"`
+	ExcludedApplications  []string `json:"excludedApplications,omitempty"`
+	OperatorSteps         []string `json:"operatorSteps"`
+	Warnings              []string `json:"warnings,omitempty"`
 }
 
 type AIActivity struct {
 	DevicePubKey string    `json:"devicePubKey"`
 	DeviceName   string    `json:"deviceName"`
 	DeviceIP     string    `json:"deviceIP"`
+	ActivityID   string    `json:"activityId"`
 	Domain       string    `json:"domain"`
 	Path         string    `json:"path"`
 	AIService    string    `json:"aiService"`
@@ -119,6 +165,9 @@ type AIActivity struct {
 	DetectedAt   time.Time `json:"detectedAt"`
 	ContentLen   int       `json:"contentLen"`
 	Threats      []Threat  `json:"threats,omitempty"`
+	MLScore      float64   `json:"mlScore,omitempty"`
+	MLRisk       string    `json:"mlRisk,omitempty"`
+	MLReasons    []string  `json:"mlReasons,omitempty"`
 }
 
 type Threat struct {
@@ -150,13 +199,35 @@ type ScannerResponse struct {
 }
 
 type GuardrailEventPayload struct {
-	UserEmail   string `json:"userEmail"`
-	ClientName  string `json:"clientName"`
-	Prompt      string `json:"prompt,omitempty"`
-	Response    string `json:"response,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Status      string `json:"status"`
-	Source      string `json:"source"`
+	UserEmail  string `json:"userEmail"`
+	ClientName string `json:"clientName"`
+	Prompt     string `json:"prompt,omitempty"`
+	Response   string `json:"response,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Status     string `json:"status"`
+	Source     string `json:"source"`
+}
+
+type SessionMLAnalyzeRequest struct {
+	SessionID        string                   `json:"session_id"`
+	UserID           string                   `json:"user_id,omitempty"`
+	IP               string                   `json:"ip,omitempty"`
+	UserAgent        string                   `json:"user_agent,omitempty"`
+	RequestCount     int                      `json:"request_count"`
+	DurationMin      float64                  `json:"duration_min"`
+	CurrentRiskScore float64                  `json:"current_risk_score"`
+	PagesVisited     []string                 `json:"pages_visited"`
+	RecentActions    []map[string]interface{} `json:"recent_actions,omitempty"`
+	ActionCount      int                      `json:"action_count,omitempty"`
+	IsVPN            bool                     `json:"is_vpn,omitempty"`
+	MFAVerified      bool                     `json:"mfa_verified,omitempty"`
+	ConcurrentSess   int                      `json:"concurrent_sessions,omitempty"`
+}
+
+type SessionMLAnalyzeResponse struct {
+	Score   float64  `json:"score"`
+	Reasons []string `json:"reasons"`
+	Model   string   `json:"model"`
 }
 
 // ─────────────────────────────────────────────
@@ -165,9 +236,9 @@ type GuardrailEventPayload struct {
 
 type State struct {
 	mu       sync.RWMutex
-	Devices  map[string]*Device               `json:"devices"`
-	Activity map[string][]AIActivity           `json:"activity"`  // pubkey -> activities
-	Stats    map[string]int                    `json:"stats"`     // service -> count
+	Devices  map[string]*Device      `json:"devices"`
+	Activity map[string][]AIActivity `json:"activity"` // pubkey -> activities
+	Stats    map[string]int          `json:"stats"`    // service -> count
 }
 
 var state = &State{
@@ -211,6 +282,10 @@ func loadState() {
 	}
 	if state.Stats == nil {
 		state.Stats = make(map[string]int)
+	}
+	for _, device := range state.Devices {
+		device.Platform = strings.ToLower(strings.TrimSpace(device.Platform))
+		device.RoutingPolicy = normalizeRoutingPolicy(device.Platform, &device.RoutingPolicy)
 	}
 }
 
@@ -341,7 +416,7 @@ type WireGuardConfig struct {
 	} `json:"peer"`
 }
 
-func generateConfig(privKey, pubKey, psk, vpnIP string) WireGuardConfig {
+func generateConfig(privKey, pubKey, psk, vpnIP string, policy RoutingPolicy) WireGuardConfig {
 	var cfg WireGuardConfig
 	cfg.Interface.PrivateKey = privKey
 	cfg.Interface.Address = vpnIP + "/32"
@@ -349,8 +424,275 @@ func generateConfig(privKey, pubKey, psk, vpnIP string) WireGuardConfig {
 	cfg.Peer.PublicKey = pubKey
 	cfg.Peer.PresharedKey = psk
 	cfg.Peer.Endpoint = serverPublicIP + ":51820"
-	cfg.Peer.AllowedIPs = "0.0.0.0/0"
+	cfg.Peer.AllowedIPs = strings.Join(policy.AllowedCIDRs, ", ")
 	return cfg
+}
+
+func defaultRoutingPolicy(platform string) RoutingPolicy {
+	notes := []string{
+		"Default policy is split-tunnel to avoid breaking consumer/mobile apps.",
+		"To inspect public AI traffic, route managed apps or explicit destination CIDRs through the tunnel.",
+	}
+
+	policy := RoutingPolicy{
+		Mode:         "split_cidr",
+		AllowedCIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+		Notes:        notes,
+	}
+
+	switch platform {
+	case "android":
+		policy.RequiresPlatformScope = true
+		policy.Notes = append(policy.Notes,
+			"Android supports per-app VPN allow/disallow lists outside raw WireGuard config.",
+		)
+	case "ios":
+		policy.RequiresPlatformScope = true
+		policy.Notes = append(policy.Notes,
+			"iOS app scoping requires MDM/Network Extension per-app VPN or destination-based routing.",
+		)
+	}
+
+	return policy
+}
+
+func isSupportedRoutingMode(mode string) bool {
+	switch mode {
+	case "full_tunnel", "split_cidr", "managed_apps", "ai_only":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateRoutingPolicy(platform string, requested *RoutingPolicy) (RoutingPolicy, error) {
+	if requested == nil {
+		return defaultRoutingPolicy(platform), nil
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(requested.Mode))
+	if mode == "" {
+		mode = defaultRoutingPolicy(platform).Mode
+	}
+	if !isSupportedRoutingMode(mode) {
+		return RoutingPolicy{}, fmt.Errorf("unsupported routing mode %q", requested.Mode)
+	}
+
+	includedApps := sanitizeStringList(requested.IncludedApplications)
+	excludedApps := sanitizeStringList(requested.ExcludedApplications)
+	if len(includedApps) > 0 && len(excludedApps) > 0 {
+		return RoutingPolicy{}, fmt.Errorf("includedApplications and excludedApplications cannot both be set")
+	}
+
+	associatedDomains := sanitizeStringList(requested.AssociatedDomains)
+	allowedCIDRs := sanitizeCIDRList(requested.AllowedCIDRs)
+	if len(requested.AllowedCIDRs) > 0 && len(allowedCIDRs) == 0 && mode != "full_tunnel" {
+		return RoutingPolicy{}, fmt.Errorf("allowedCidrs must contain at least one valid CIDR")
+	}
+
+	switch mode {
+	case "managed_apps":
+		if len(includedApps) == 0 && len(excludedApps) == 0 {
+			return RoutingPolicy{}, fmt.Errorf("managed_apps requires includedApplications or excludedApplications")
+		}
+	case "ai_only":
+		if len(includedApps) == 0 && len(excludedApps) == 0 && len(associatedDomains) == 0 && len(allowedCIDRs) == 0 {
+			return RoutingPolicy{}, fmt.Errorf("ai_only requires associatedDomains, application scope, or allowedCidrs")
+		}
+	case "split_cidr":
+		if len(requested.AllowedCIDRs) > 0 && len(allowedCIDRs) == 0 {
+			return RoutingPolicy{}, fmt.Errorf("split_cidr requires valid allowedCidrs")
+		}
+	}
+
+	return normalizeRoutingPolicy(platform, requested), nil
+}
+
+func normalizeRoutingPolicy(platform string, requested *RoutingPolicy) RoutingPolicy {
+	normalized := defaultRoutingPolicy(platform)
+	if requested == nil {
+		return normalized
+	}
+
+	if mode := strings.ToLower(strings.TrimSpace(requested.Mode)); mode != "" {
+		normalized.Mode = mode
+	}
+
+	normalized.AssociatedDomains = sanitizeStringList(requested.AssociatedDomains)
+	normalized.IncludedApplications = sanitizeStringList(requested.IncludedApplications)
+	normalized.ExcludedApplications = sanitizeStringList(requested.ExcludedApplications)
+	normalized.ExcludedCIDRs = sanitizeCIDRList(requested.ExcludedCIDRs)
+	normalized.Notes = append(normalized.Notes, sanitizeStringList(requested.Notes)...)
+
+	switch normalized.Mode {
+	case "full_tunnel":
+		normalized.AllowedCIDRs = []string{"0.0.0.0/0", "::/0"}
+	case "managed_apps":
+		normalized.RequiresPlatformScope = true
+		normalized.AllowedCIDRs = normalizeAllowedCIDRs(requested.AllowedCIDRs)
+		if len(normalized.AllowedCIDRs) == 0 {
+			normalized.AllowedCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+		}
+		normalized.Notes = append(normalized.Notes,
+			"Managed-app mode requires platform enforcement outside the WireGuard config itself.",
+		)
+	case "ai_only":
+		normalized.RequiresPlatformScope = true
+		normalized.AllowedCIDRs = normalizeAllowedCIDRs(requested.AllowedCIDRs)
+		if len(normalized.AllowedCIDRs) == 0 {
+			normalized.AllowedCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+		}
+		normalized.Notes = append(normalized.Notes,
+			"AI-only mode requires app-level VPN scoping or resolved provider destination ranges.",
+		)
+	case "split_cidr":
+		normalized.AllowedCIDRs = normalizeAllowedCIDRs(requested.AllowedCIDRs)
+		if len(normalized.AllowedCIDRs) == 0 {
+			normalized.AllowedCIDRs = defaultRoutingPolicy(platform).AllowedCIDRs
+		}
+	default:
+		normalized.Mode = "split_cidr"
+		normalized.AllowedCIDRs = defaultRoutingPolicy(platform).AllowedCIDRs
+		normalized.Notes = append(normalized.Notes,
+			fmt.Sprintf("Unknown routing mode requested; falling back to %s.", normalized.Mode),
+		)
+	}
+
+	if len(normalized.IncludedApplications) > 0 || len(normalized.ExcludedApplications) > 0 || len(normalized.AssociatedDomains) > 0 {
+		normalized.RequiresPlatformScope = true
+	}
+
+	return normalized
+}
+
+func normalizeAllowedCIDRs(cidrs []string) []string {
+	clean := sanitizeCIDRList(cidrs)
+	if len(clean) == 0 {
+		return nil
+	}
+	return clean
+}
+
+func sanitizeCIDRList(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	clean := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(value); err != nil {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		clean = append(clean, value)
+	}
+	return clean
+}
+
+func sanitizeStringList(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	clean := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		clean = append(clean, value)
+	}
+	return clean
+}
+
+func shortKey(key string) string {
+	if len(key) <= 16 {
+		return key
+	}
+	return key[:16]
+}
+
+func buildPlatformGuidance(platform string, policy RoutingPolicy) PlatformGuidance {
+	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
+	guidance := PlatformGuidance{
+		Platform:              normalizedPlatform,
+		RoutingMode:           policy.Mode,
+		CanUseWireGuardConfig: true,
+		AllowedCIDRs:          append([]string(nil), policy.AllowedCIDRs...),
+		AssociatedDomains:     append([]string(nil), policy.AssociatedDomains...),
+		IncludedApplications:  append([]string(nil), policy.IncludedApplications...),
+		ExcludedApplications:  append([]string(nil), policy.ExcludedApplications...),
+	}
+
+	switch normalizedPlatform {
+	case "android":
+		guidance.SupportsPerAppVPN = true
+		guidance.RecommendedDeployment = "Managed Android device with per-app VPN allow/disallow lists."
+		guidance.RecommendedAppScope = "Route only managed AI or enterprise apps through the VPN."
+		guidance.OperatorSteps = []string{
+			"Import the WireGuard profile for network transport.",
+			"Apply Android VPN app allow/disallow lists through the VPN client or MDM.",
+			"Keep consumer and banking apps outside the VPN unless there is an explicit business requirement.",
+		}
+		if policy.RequiresPlatformScope {
+			guidance.Warnings = append(guidance.Warnings,
+				"Raw WireGuard config cannot enforce Android app scoping by itself; use client or MDM policy.",
+			)
+		}
+	case "ios":
+		guidance.SupportsPerAppVPN = true
+		guidance.RequiresMDMOrNE = policy.RequiresPlatformScope
+		guidance.RecommendedDeployment = "Supervised iOS device with MDM-managed per-app VPN or Network Extension routing."
+		guidance.RecommendedAppScope = "Use destination-based routing unless the customer has managed per-app VPN capability."
+		guidance.OperatorSteps = []string{
+			"Use the WireGuard profile only for transport or destination-based split tunnel.",
+			"Use MDM and Network Extension per-app VPN for app-scoped enforcement.",
+			"Prefer managed enterprise deployment for AI-only routing on iOS.",
+		}
+		if policy.RequiresPlatformScope {
+			guidance.CanUseWireGuardConfig = false
+			guidance.Warnings = append(guidance.Warnings,
+				"WireGuard profile alone is not sufficient for iOS app-scoped routing.",
+			)
+		}
+	default:
+		guidance.RecommendedDeployment = "Use destination-based split tunnel unless platform-specific app scoping is available."
+		guidance.RecommendedAppScope = "Avoid full-tunnel unless required by customer policy."
+		guidance.OperatorSteps = []string{
+			"Import the WireGuard profile for split-tunnel transport.",
+			"Apply platform-specific app scoping outside the raw WireGuard config when available.",
+		}
+		if policy.RequiresPlatformScope {
+			guidance.Warnings = append(guidance.Warnings,
+				"App-scoped routing requires platform capabilities outside the base WireGuard profile.",
+			)
+		}
+	}
+
+	switch policy.Mode {
+	case "full_tunnel":
+		guidance.Warnings = append(guidance.Warnings,
+			"Full tunnel can break latency-sensitive or geo-sensitive consumer apps.",
+		)
+	case "managed_apps":
+		guidance.RequiresMDMOrNE = true
+		guidance.CanUseWireGuardConfig = normalizedPlatform != "ios"
+		guidance.Warnings = append(guidance.Warnings,
+			"Managed-app routing must be enforced by the mobile platform or MDM policy.",
+		)
+	case "ai_only":
+		guidance.RequiresMDMOrNE = true
+		guidance.Warnings = append(guidance.Warnings,
+			"AI-only mode requires app-level scoping or maintained provider destination ranges.",
+		)
+	}
+
+	return guidance
 }
 
 func configForMobileApp(cfg WireGuardConfig) string {
@@ -525,6 +867,221 @@ func sendGuardrailEvent(payload GuardrailEventPayload) error {
 	return nil
 }
 
+func sessionMLEnabled() bool {
+	return sessionMLURL != "" && serviceAPIKey != ""
+}
+
+func classifyMLRisk(score float64) string {
+	switch {
+	case score >= 0.75:
+		return "critical"
+	case score >= 0.5:
+		return "high"
+	case score >= 0.3:
+		return "medium"
+	case score > 0:
+		return "low"
+	default:
+		return "none"
+	}
+}
+
+func parseRemoteIP(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil {
+		return host
+	}
+	return addr
+}
+
+func nextActivityID(devicePubKey, service string, detectedAt time.Time) string {
+	return fmt.Sprintf("%d-%s-%s", detectedAt.UnixNano(), shortKey(devicePubKey), service)
+}
+
+func collectRecentActivities(devicePubKey string, since time.Time) []AIActivity {
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+
+	activities := state.Activity[devicePubKey]
+	if len(activities) == 0 {
+		return nil
+	}
+
+	recent := make([]AIActivity, 0, len(activities))
+	for _, activity := range activities {
+		if activity.DetectedAt.Before(since) {
+			continue
+		}
+		recent = append(recent, activity)
+	}
+	return recent
+}
+
+func buildSessionMLPayload(device *Device, activity AIActivity, recent []AIActivity) SessionMLAnalyzeRequest {
+	requestCount := len(recent)
+	if requestCount == 0 {
+		requestCount = 1
+		recent = []AIActivity{activity}
+	}
+
+	earliest := activity.DetectedAt
+	pagesVisited := make([]string, 0, len(recent))
+	recentActions := make([]map[string]interface{}, 0, len(recent))
+	threatEvents := 0
+	totalThreats := 0
+	servicesSeen := make(map[string]struct{}, len(recent))
+
+	for _, item := range recent {
+		if item.DetectedAt.Before(earliest) {
+			earliest = item.DetectedAt
+		}
+		pageKey := item.Domain
+		if item.Path != "" {
+			pageKey = item.Domain + item.Path
+		}
+		pagesVisited = append(pagesVisited, pageKey)
+		servicesSeen[item.AIService] = struct{}{}
+
+		eventType := "api_request"
+		if len(item.Threats) > 0 {
+			eventType = "api_error"
+			threatEvents++
+			totalThreats += len(item.Threats)
+		}
+		recentActions = append(recentActions, map[string]interface{}{
+			"eventType": eventType,
+			"service":   item.AIService,
+			"domain":    item.Domain,
+			"method":    item.Method,
+			"threats":   len(item.Threats),
+			"bytes":     item.ContentLen,
+			"ts":        item.DetectedAt.Unix(),
+		})
+	}
+
+	durationMin := activity.DetectedAt.Sub(earliest).Minutes()
+	if durationMin < 1 {
+		durationMin = 1
+	}
+
+	riskScore := 0.0
+	if requestCount > 8 {
+		riskScore += 0.2
+	}
+	if threatEvents > 0 {
+		riskScore += 0.25
+	}
+	if totalThreats > 3 {
+		riskScore += 0.2
+	}
+	if len(servicesSeen) > 2 {
+		riskScore += 0.15
+	}
+	if activity.Method == "HTTPS" {
+		riskScore += 0.05
+	}
+	if riskScore > 1 {
+		riskScore = 1
+	}
+
+	userID := ""
+	if device != nil {
+		userID = device.Owner
+		if userID == "" {
+			userID = device.PublicKey
+		}
+	}
+
+	return SessionMLAnalyzeRequest{
+		SessionID:        activity.ActivityID,
+		UserID:           userID,
+		IP:               parseRemoteIP(activity.DeviceIP),
+		RequestCount:     requestCount,
+		DurationMin:      durationMin,
+		CurrentRiskScore: riskScore,
+		PagesVisited:     pagesVisited,
+		RecentActions:    recentActions,
+		ActionCount:      len(recentActions),
+		IsVPN:            true,
+		MFAVerified:      false,
+		ConcurrentSess:   1,
+	}
+}
+
+func callSessionML(reqBody SessionMLAnalyzeRequest) (*SessionMLAnalyzeResponse, error) {
+	if !sessionMLEnabled() {
+		return nil, nil
+	}
+
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("marshal session ml payload: %w", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, sessionMLURL+"/api/analyze", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("new session ml request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+serviceAPIKey)
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("session ml request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("session ml status %d", resp.StatusCode)
+	}
+
+	var result SessionMLAnalyzeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("session ml decode: %w", err)
+	}
+	return &result, nil
+}
+
+func updateActivityMLScore(devicePubKey string, activityID string, result *SessionMLAnalyzeResponse) {
+	if result == nil {
+		return
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	activities := state.Activity[devicePubKey]
+	for i := len(activities) - 1; i >= 0; i-- {
+		if activities[i].ActivityID != activityID {
+			continue
+		}
+		activities[i].MLScore = result.Score
+		activities[i].MLRisk = classifyMLRisk(result.Score)
+		activities[i].MLReasons = append([]string(nil), result.Reasons...)
+		state.Activity[devicePubKey] = activities
+		go saveState()
+		return
+	}
+}
+
+func enqueueSessionMLAnalysis(device *Device, activity AIActivity) {
+	if !sessionMLEnabled() {
+		return
+	}
+
+	go func() {
+		recent := collectRecentActivities(activity.DevicePubKey, activity.DetectedAt.Add(-30*time.Minute))
+		payload := buildSessionMLPayload(device, activity, recent)
+		result, err := callSessionML(payload)
+		if err != nil {
+			log.Printf("WARN session-ml analyze [%s]: %v", activity.ActivityID, err)
+			return
+		}
+		updateActivityMLScore(activity.DevicePubKey, activity.ActivityID, result)
+	}()
+}
+
 // ─────────────────────────────────────────────
 // Transparent HTTP Proxy
 // ─────────────────────────────────────────────
@@ -560,6 +1117,7 @@ type proxyRequest struct {
 }
 
 func getVPNDevice(ip string) *Device {
+	ip = parseRemoteIP(ip)
 	state.mu.RLock()
 	defer state.mu.RUnlock()
 	for _, d := range state.Devices {
@@ -575,6 +1133,7 @@ func handleProxyRequest(w http.ResponseWriter, r *http.Request) {
 	device := getVPNDevice(r.RemoteAddr)
 	devicePubKey := ""
 	deviceName := ""
+	deviceIP := parseRemoteIP(r.RemoteAddr)
 	if device != nil {
 		devicePubKey = device.PublicKey
 		deviceName = device.Name
@@ -649,17 +1208,19 @@ func handleProxyRequest(w http.ResponseWriter, r *http.Request) {
 	// If it's an AI request, log the activity and scan content
 	if isAI {
 		aiService, aiDomain, _ := detectAIService(host, path)
+		detectedAt := time.Now().UTC()
 		activity := AIActivity{
 			DevicePubKey: devicePubKey,
 			DeviceName:   deviceName,
-			DeviceIP:     r.RemoteAddr,
+			DeviceIP:     deviceIP,
 			Domain:       aiDomain,
 			Path:         path,
 			AIService:    aiService,
 			Method:       r.Method,
-			DetectedAt:   time.Now().UTC(),
+			DetectedAt:   detectedAt,
 			ContentLen:   len(reqBodyBytes) + len(respBody),
 		}
+		activity.ActivityID = nextActivityID(devicePubKey, aiService, detectedAt)
 
 		// Scan content for threats (92 patterns)
 		if len(reqBodyBytes) > 0 || len(respBody) > 0 {
@@ -703,6 +1264,7 @@ func handleProxyRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		state.mu.Unlock()
 		go saveState()
+		enqueueSessionMLAnalysis(device, activity)
 
 		log.Printf("AI ACTIVITY [%s] %s -> %s (device: %s)", deviceName, r.Method, aiDomain, r.RemoteAddr)
 	}
@@ -726,10 +1288,10 @@ func jsonResponse(w http.ResponseWriter, status int, resp APIResponse) {
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, APIResponse{Success: true, Data: map[string]interface{}{
-		"status":    "ok",
-		"devices":   len(state.Devices),
-		"activity":  len(state.Activity),
-		"wgStatus":  checkWGStatus(),
+		"status":   "ok",
+		"devices":  len(state.Devices),
+		"activity": len(state.Activity),
+		"wgStatus": checkWGStatus(),
 	}})
 }
 
@@ -747,11 +1309,7 @@ func handleEnrollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Name     string `json:"name"`
-		Owner    string `json:"owner"`
-		Platform string `json:"platform"`
-	}
+	var req EnrollmentRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, APIResponse{Error: "invalid request"})
 		return
@@ -759,8 +1317,14 @@ func handleEnrollDevice(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" {
 		req.Name = "Unnamed Device"
 	}
+	req.Platform = strings.ToLower(strings.TrimSpace(req.Platform))
 	if req.Platform == "" {
 		req.Platform = "unknown"
+	}
+	policy, err := validateRoutingPolicy(req.Platform, req.RoutingPolicy)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, APIResponse{Error: err.Error()})
+		return
 	}
 
 	// Generate keys
@@ -800,15 +1364,16 @@ func handleEnrollDevice(w http.ResponseWriter, r *http.Request) {
 
 	// Save to state
 	device := &Device{
-		PublicKey:    devicePub,
-		PrivateKey:   devicePriv,
-		PresharedKey: psk,
-		VPNIP:        vpnIP,
-		Name:         req.Name,
-		Owner:        req.Owner,
-		Platform:     req.Platform,
-		EnrolledAt:   time.Now().UTC(),
-		Blocked:      false,
+		PublicKey:     devicePub,
+		PrivateKey:    devicePriv,
+		PresharedKey:  psk,
+		VPNIP:         vpnIP,
+		Name:          req.Name,
+		Owner:         req.Owner,
+		Platform:      req.Platform,
+		RoutingPolicy: policy,
+		EnrolledAt:    time.Now().UTC(),
+		Blocked:       false,
 	}
 
 	state.mu.Lock()
@@ -817,13 +1382,16 @@ func handleEnrollDevice(w http.ResponseWriter, r *http.Request) {
 	go saveState()
 
 	// Generate config
-	cfg := generateConfig(devicePriv, serverPub, psk, vpnIP)
+	cfg := generateConfig(devicePriv, serverPub, psk, vpnIP, policy)
 	textConfig := configForMobileApp(cfg)
+	platformGuidance := buildPlatformGuidance(device.Platform, policy)
 
 	jsonResponse(w, http.StatusOK, APIResponse{Success: true, Data: map[string]interface{}{
-		"device":     device,
-		"config":     cfg,
-		"textConfig": textConfig,
+		"device":           device,
+		"config":           cfg,
+		"textConfig":       textConfig,
+		"routingPolicy":    policy,
+		"platformGuidance": platformGuidance,
 	}})
 }
 
@@ -849,6 +1417,9 @@ func handleDeviceAction(w http.ResponseWriter, r *http.Request) {
 	pubKey := strings.TrimPrefix(r.URL.Path, "/devices/")
 	action := ""
 	switch {
+	case strings.HasSuffix(pubKey, "/routing-policy"):
+		pubKey = strings.TrimSuffix(pubKey, "/routing-policy")
+		action = "routing-policy"
 	case strings.HasSuffix(pubKey, "/block"):
 		pubKey = strings.TrimSuffix(pubKey, "/block")
 		action = "block"
@@ -866,12 +1437,48 @@ func handleDeviceAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case action == "routing-policy":
+		if r.Method != http.MethodPatch {
+			state.mu.Unlock()
+			jsonResponse(w, http.StatusMethodNotAllowed, APIResponse{Error: "method not allowed"})
+			return
+		}
+		state.mu.Unlock()
+
+		var req RoutingPolicyUpdateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			jsonResponse(w, http.StatusBadRequest, APIResponse{Error: "invalid request"})
+			return
+		}
+		policy, err := validateRoutingPolicy(device.Platform, req.RoutingPolicy)
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, APIResponse{Error: err.Error()})
+			return
+		}
+
+		state.mu.Lock()
+		device, ok = state.Devices[pubKey]
+		if !ok {
+			state.mu.Unlock()
+			jsonResponse(w, http.StatusNotFound, APIResponse{Error: "device not found"})
+			return
+		}
+		device.RoutingPolicy = policy
+		log.Printf("UPDATED routing policy for device %s (%s): mode=%s", device.Name, shortKey(pubKey), policy.Mode)
+		state.mu.Unlock()
+		go saveState()
+		jsonResponse(w, http.StatusOK, APIResponse{Success: true, Data: map[string]interface{}{
+			"device":           device,
+			"routingPolicy":    policy,
+			"platformGuidance": buildPlatformGuidance(device.Platform, policy),
+		}})
+		return
 	case action == "block":
 		device.Blocked = true
-		log.Printf("BLOCKED device %s (%s)", device.Name, pubKey[:16])
+		log.Printf("BLOCKED device %s (%s)", device.Name, shortKey(pubKey))
 	case action == "unblock":
 		device.Blocked = false
-		log.Printf("UNBLOCKED device %s (%s)", device.Name, pubKey[:16])
+		log.Printf("UNBLOCKED device %s (%s)", device.Name, shortKey(pubKey))
 	case r.Method == http.MethodDelete:
 		delete(state.Devices, pubKey)
 		delete(state.Activity, pubKey)
@@ -882,7 +1489,11 @@ func handleDeviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		state.mu.Unlock()
-		jsonResponse(w, http.StatusOK, APIResponse{Success: true, Data: device})
+		jsonResponse(w, http.StatusOK, APIResponse{Success: true, Data: map[string]interface{}{
+			"device":           device,
+			"routingPolicy":    device.RoutingPolicy,
+			"platformGuidance": buildPlatformGuidance(device.Platform, device.RoutingPolicy),
+		}})
 		return
 	}
 	state.mu.Unlock()
@@ -1017,16 +1628,18 @@ func handleSNIConnection(client net.Conn) {
 				deviceName = device.Name
 			}
 
+			detectedAt := time.Now().UTC()
 			activity := AIActivity{
 				DevicePubKey: devicePubKey,
 				DeviceName:   deviceName,
-				DeviceIP:     client.RemoteAddr().String(),
+				DeviceIP:     parseRemoteIP(client.RemoteAddr().String()),
 				Domain:       domain,
 				Path:         "TLS SNI",
 				AIService:    service,
 				Method:       "HTTPS",
-				DetectedAt:   time.Now().UTC(),
+				DetectedAt:   detectedAt,
 			}
+			activity.ActivityID = nextActivityID(devicePubKey, service, detectedAt)
 
 			log.Printf("HTTPS AI [%s] %s -> %s (SNI: %s)", deviceName, service, domain, sni)
 
@@ -1042,6 +1655,7 @@ func handleSNIConnection(client net.Conn) {
 			}
 			state.mu.Unlock()
 			go saveState()
+			enqueueSessionMLAnalysis(device, activity)
 
 			go func() {
 				event := GuardrailEventPayload{
@@ -1095,7 +1709,7 @@ func extractSNI(data []byte) string {
 	if pos+2 > len(data) {
 		return ""
 	}
-	pos += 2 // skip version (2)
+	pos += 2  // skip version (2)
 	pos += 32 // skip random (32)
 
 	if pos > len(data) {
@@ -1273,7 +1887,7 @@ func periodicCleanup() {
 		now := time.Now().UTC()
 		for pubKey, device := range state.Devices {
 			// Remove devices that haven't been seen in 30 days and are inactive
-			if device.EnrolledAt.Add(30 * 24 * time.Hour).Before(now) && device.LastSeenAt.IsZero() {
+			if device.EnrolledAt.Add(30*24*time.Hour).Before(now) && device.LastSeenAt.IsZero() {
 				log.Printf("Cleanup: removing inactive device %s (%s)", device.Name, pubKey[:16])
 				delete(state.Devices, pubKey)
 				delete(state.Activity, pubKey)
