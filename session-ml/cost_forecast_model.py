@@ -201,24 +201,31 @@ def compute_forecast_features(usage_data: dict) -> list[dict[str, float]]:
         return [{}]
 
     result = []
-    for record in daily_records:
+    for idx, record in enumerate(daily_records):
         total_tokens = record.get("total_tokens", 0)
         cost = record.get("cost", 0)
         model_count = record.get("model_count", 1)
         provider_diversity = record.get("provider_diversity", 1)
 
         import datetime
-        now = datetime.datetime.now()
+        ts_str = record.get("timestamp", "")
+        if ts_str:
+            try:
+                ts = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except (ValueError, AttributeError):
+                ts = datetime.datetime.now() - datetime.timedelta(days=len(daily_records) - 1 - idx)
+        else:
+            ts = datetime.datetime.now() - datetime.timedelta(days=len(daily_records) - 1 - idx)
         features = {
             "daily_token_count": float(total_tokens),
             "daily_cost": float(cost),
             "model_count": float(model_count),
             "provider_diversity": float(provider_diversity),
-            "hour_of_day_sin": float(np.sin(2 * np.pi * now.hour / 24)),
-            "hour_of_day_cos": float(np.cos(2 * np.pi * now.hour / 24)),
-            "day_of_week_sin": float(np.sin(2 * np.pi * now.weekday() / 7)),
-            "day_of_week_cos": float(np.cos(2 * np.pi * now.weekday() / 7)),
-            "is_weekend": 1.0 if now.weekday() >= 5 else 0.0,
+            "hour_of_day_sin": float(np.sin(2 * np.pi * ts.hour / 24)),
+            "hour_of_day_cos": float(np.cos(2 * np.pi * ts.hour / 24)),
+            "day_of_week_sin": float(np.sin(2 * np.pi * ts.weekday() / 7)),
+            "day_of_week_cos": float(np.cos(2 * np.pi * ts.weekday() / 7)),
+            "is_weekend": 1.0 if ts.weekday() >= 5 else 0.0,
             "budget_utilization_pct": float(record.get("budget_utilization_pct", 0)),
             "trend_velocity": float(record.get("trend_velocity", 0)),
             "growth_rate": float(record.get("growth_rate", 0)),

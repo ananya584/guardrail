@@ -12,21 +12,23 @@ SCALER_PATH = os.path.join(os.path.dirname(__file__), "feature_scaler.json")
 METRICS_PATH = os.path.join(os.path.dirname(__file__), "training_metrics.json")
 
 FEATURE_COLS = [
-    "request_rate",         # requests per minute
-    "page_diversity",       # unique pages visited
-    "action_frequency",     # actions per minute
-    "hour_of_day",          # login hour (circular encoded as sin/cos)
-    "day_of_week",
+    "request_rate",           # requests per minute
+    "page_diversity",         # unique pages visited
+    "action_frequency",       # actions per minute
+    "hour_of_day_sin",        # circular encoded login hour (sin component)
+    "hour_of_day_cos",        # circular encoded login hour (cos component)
+    "day_of_week_sin",        # circular encoded day of week (sin component)
+    "day_of_week_cos",        # circular encoded day of week (cos component)
     "duration_min",
-    "geo_velocity_kmh",     # impossible travel: km between last known IP and current / hours
+    "geo_velocity_kmh",       # impossible travel: km between last known IP and current / hours
     "is_vpn",
     "is_new_ip",
     "mfa_status",
-    "error_rate",           # api_request vs api_error ratio
-    "concurrent_sessions",  # other active sessions for same user
-    "risk_score_prev",      # previous risk score
+    "error_rate",             # api_request vs api_error ratio
+    "concurrent_sessions",    # other active sessions for same user
+    "risk_score_prev",        # previous risk score
     "tls_version_score",
-    "keystroke_pause_ms",   # approximated from event gaps
+    "keystroke_pause_ms",     # approximated from event gaps
 ]
 
 SEQUENCE_LENGTH = 10  # number of time steps per prediction
@@ -261,29 +263,31 @@ def compute_features(session_data: dict) -> list[dict[str, float]]:
         "request_rate": request_rate,
         "page_diversity": page_diversity,
         "action_frequency": action_frequency,
-        "hour_of_day": hour_sin,
-        "day_of_week": day_sin,
+        "hour_of_day_sin": hour_sin,
+        "hour_of_day_cos": hour_cos,
+        "day_of_week_sin": day_sin,
+        "day_of_week_cos": day_cos,
         "duration_min": duration_min,
-        "geo_velocity_kmh": 0.0,
+        "geo_velocity_kmh": float(session_data.get("geo_velocity_kmh", 0.0)),
         "is_vpn": 1.0 if session_data.get("is_vpn") else 0.0,
-        "is_new_ip": 0.0,
+        "is_new_ip": 1.0 if session_data.get("is_new_ip") else 0.0,
         "mfa_status": 1.0 if session_data.get("mfa_verified") else 0.0,
         "error_rate": error_rate,
         "concurrent_sessions": float(session_data.get("concurrent_sessions", 0)),
         "risk_score_prev": float(session_data.get("risk_score", 0)),
-        "tls_version_score": 1.0,
-        "keystroke_pause_ms": 0,
+        "tls_version_score": float(session_data.get("tls_version_score", 1.0)),
+        "keystroke_pause_ms": float(session_data.get("keystroke_pause_ms", 0)),
     }]
 
 
 SEED_SESSIONS = [
-    {"events": [{"request_rate": 0.5, "page_diversity": 0.3, "action_frequency": 0.2, "hour_of_day": 0.0, "day_of_week": 0.0, "duration_min": 10, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 0}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.6, "page_diversity": 0.4, "action_frequency": 0.3, "hour_of_day": 0.3, "day_of_week": 0.0, "duration_min": 15, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 0}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.8, "page_diversity": 0.6, "action_frequency": 0.5, "hour_of_day": 0.7, "day_of_week": 0.2, "duration_min": 30, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0.1, "tls_version_score": 1.0, "keystroke_pause_ms": 0}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.9, "page_diversity": 0.7, "action_frequency": 0.8, "hour_of_day": 0.9, "day_of_week": 0.3, "duration_min": 60, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 2, "risk_score_prev": 0.2, "tls_version_score": 1.0, "keystroke_pause_ms": 0}], "is_anomaly": False},
-    {"events": [{"request_rate": 10, "page_diversity": 0.9, "action_frequency": 0.9, "hour_of_day": 0.5, "day_of_week": 0.0, "duration_min": 5, "geo_velocity_kmh": 0, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.3, "concurrent_sessions": 5, "risk_score_prev": 0.8, "tls_version_score": 0.5, "keystroke_pause_ms": 0}], "is_anomaly": True},
-    {"events": [{"request_rate": 20, "page_diversity": 1.0, "action_frequency": 1.0, "hour_of_day": 0.1, "day_of_week": 0.9, "duration_min": 2, "geo_velocity_kmh": 0, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.5, "concurrent_sessions": 8, "risk_score_prev": 0.9, "tls_version_score": 0.3, "keystroke_pause_ms": 0}], "is_anomaly": True},
-    {"events": [{"request_rate": 15, "page_diversity": 0.8, "action_frequency": 0.7, "hour_of_day": 0.8, "day_of_week": 0.5, "duration_min": 1, "geo_velocity_kmh": 0, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.4, "concurrent_sessions": 6, "risk_score_prev": 0.7, "tls_version_score": 0.4, "keystroke_pause_ms": 0}], "is_anomaly": True},
+    {"events": [{"request_rate": 0.5, "page_diversity": 0.3, "action_frequency": 0.2, "hour_of_day_sin": 0.0, "hour_of_day_cos": 1.0, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 10, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 100}], "is_anomaly": False},
+    {"events": [{"request_rate": 0.6, "page_diversity": 0.4, "action_frequency": 0.3, "hour_of_day_sin": 0.3, "hour_of_day_cos": 0.95, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 15, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 120}], "is_anomaly": False},
+    {"events": [{"request_rate": 0.8, "page_diversity": 0.6, "action_frequency": 0.5, "hour_of_day_sin": 0.7, "hour_of_day_cos": 0.71, "day_of_week_sin": 0.2, "day_of_week_cos": 0.98, "duration_min": 30, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0.1, "tls_version_score": 1.0, "keystroke_pause_ms": 90}], "is_anomaly": False},
+    {"events": [{"request_rate": 0.9, "page_diversity": 0.7, "action_frequency": 0.8, "hour_of_day_sin": 0.9, "hour_of_day_cos": 0.44, "day_of_week_sin": 0.3, "day_of_week_cos": 0.96, "duration_min": 60, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 2, "risk_score_prev": 0.2, "tls_version_score": 1.0, "keystroke_pause_ms": 110}], "is_anomaly": False},
+    {"events": [{"request_rate": 10, "page_diversity": 0.9, "action_frequency": 0.9, "hour_of_day_sin": 0.5, "hour_of_day_cos": 0.87, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 5, "geo_velocity_kmh": 850, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.3, "concurrent_sessions": 5, "risk_score_prev": 0.8, "tls_version_score": 0.5, "keystroke_pause_ms": 5}], "is_anomaly": True},
+    {"events": [{"request_rate": 20, "page_diversity": 1.0, "action_frequency": 1.0, "hour_of_day_sin": 0.1, "hour_of_day_cos": 0.99, "day_of_week_sin": 0.9, "day_of_week_cos": 0.44, "duration_min": 2, "geo_velocity_kmh": 1200, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.5, "concurrent_sessions": 8, "risk_score_prev": 0.9, "tls_version_score": 0.3, "keystroke_pause_ms": 2}], "is_anomaly": True},
+    {"events": [{"request_rate": 15, "page_diversity": 0.8, "action_frequency": 0.7, "hour_of_day_sin": 0.8, "hour_of_day_cos": 0.6, "day_of_week_sin": 0.5, "day_of_week_cos": 0.87, "duration_min": 1, "geo_velocity_kmh": 2000, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.4, "concurrent_sessions": 6, "risk_score_prev": 0.7, "tls_version_score": 0.4, "keystroke_pause_ms": 1}], "is_anomaly": True},
 ]
 
 
