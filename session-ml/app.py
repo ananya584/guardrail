@@ -6,8 +6,13 @@ Called by the Guardrail API server's session-risk-engine.
 import os
 import json
 from typing import Any
-from flask import Flask, request, jsonify
-
+import uuid
+from flask import Flask, request, jsonify, g
+import logging
+import sys 
+import time
+from werkzeug.exceptions import HTTPException
+from datetime import datetime, timezone
 from auth import require_auth, require_auth_or_key, rate_limit
 from model import (
     detector,
@@ -30,10 +35,88 @@ from drift import build_reference_distribution, update_current_distribution, com
 
 app = Flask(__name__)
 
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+
+        log_record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+
+        if hasattr(record, "request_id"):
+            log_record["request_id"] = record.request_id
+
+        if hasattr(record, "method"):
+            log_record["method"] = record.method
+
+        if hasattr(record, "path"):
+            log_record["path"] = record.path
+
+        if hasattr(record, "port"):
+            log_record["port"] = record.port
+
+        if hasattr(record, "status"):
+            log_record["status"] = record.status
+
+        if hasattr(record, "duration_ms"):
+            log_record["duration_ms"] = record.duration_ms
+        
+        if record.exc_info:
+            log_record["exception"] = self.formatException(record.exc_info)
+
+        return json.dumps(log_record)
+
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonFormatter())
+
+logger = logging.getLogger("session-ml")
+logger.setLevel(logging.INFO)
+logger.handlers.clear()
+logger.addHandler(handler)
+logger.propagate = False
+
+@app.before_request
+def assign_request_id():
+    g.request_id = str(uuid.uuid4())
+    g.start_time = time.perf_counter()
+
+@app.before_request
+def log_request():
+    logger.info(
+        "Incoming request",
+        extra={
+            "request_id": g.request_id,
+            "method": request.method,
+            "path": request.path,
+        },
+    )
+
+@app.after_request
+def attach_request_id(response):
+    duration_ms = round(
+        (time.perf_counter() - g.start_time) * 1000,
+        2,
+    )
+
+    logger.info(
+        "Request completed",
+        extra={
+            "request_id": g.request_id,
+            "method": request.method,
+            "path": request.path,
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
+
+    response.headers["X-Request-ID"] = g.request_id
+    return response
+
 SUPPORTED_MODELS: dict[str, LSTMAnomalyDetector] = {
     "default": detector,
 }
-
 
 @app.route("/api/health", methods=["GET"])
 def health():
@@ -131,6 +214,26 @@ def analyze():
         "model": model_name,
     })
 
+@app.errorhandler(Exception)
+def handle_exception(error):
+    if isinstance(error, HTTPException):
+        return error
+
+    logger.exception(
+        "Unhandled exception",
+        extra={
+            "request_id": getattr(g, "request_id", "unknown"),
+            "method": request.method,
+            "path": request.path,
+        },
+    )
+
+    return jsonify(
+        {
+            "error": "Internal server error",
+            "request_id": getattr(g, "request_id", "unknown"),
+        }
+    ), 500
 
 @app.route("/api/train", methods=["POST"])
 @rate_limit
@@ -202,8 +305,6 @@ def model_info():
         "supported_models": list(SUPPORTED_MODELS.keys()),
     })
 
-
-# ── Cost Forecast routes ──────────────────────────────────────────────
 COST_FORECAST_MODELS: dict[str, LSTMTimeSeriesForecaster] = {"default": cost_forecaster}
 
 
@@ -492,10 +593,6 @@ def ensemble_calibrate():
     result = ensemble_engine.calibrate(samples)
     return jsonify(result)
 
-
-# ── Retraining Pipeline routes (Phase 5) ─────────────────────────────
-
-
 @app.route("/api/feedback", methods=["POST"])
 @rate_limit
 @require_auth_or_key
@@ -726,7 +823,32 @@ def drift_status():
     """Return latest drift detection results."""
     return jsonify(get_drift_status())
 
+@app.errorhandler(Exception)
+def handle_exception(error):
+    logger.exception(
+        "Unhandled exception",
+        extra={
+            "request_id": getattr(g, "request_id", "unknown"),
+            "method": request.method,
+            "path": request.path,
+        },
+    )
+
+    return jsonify({
+        "error": "Internal server error",
+        "request_id": getattr(g, "request_id", "unknown"),
+    }), 500
 
 if __name__ == "__main__":
     port = int(os.environ.get("SESSION_ML_PORT", "8095"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    logger.info(
+        "Starting Session ML service",
+        extra={
+            "port": port,
+        },
+    )
+    app.run(
+        host="0.0.0.0",
+        port=port,
+        debug=False,
+    )
