@@ -14,3 +14,7 @@ session-ml/training_metrics.json
 session-ml/xgb_model.pkl
 session-ml/xgb_features.json
 session-ml/xgb_metrics.json
+
+#Feedback Logs
+session-ml/feedback/*.jsonl
+session-ml/feedback/*.json
