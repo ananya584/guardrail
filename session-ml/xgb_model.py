@@ -12,8 +12,11 @@ import math
 import os
 import pickle
 from typing import Any
+import hashlib
+import hmac
 
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "xgb_model.pkl")
+CHECKSUM_PATH = os.path.join(os.path.dirname(__file__), "xgb_model.sha256")
 FEATURES_PATH = os.path.join(os.path.dirname(__file__), "xgb_features.json")
 METRICS_PATH = os.path.join(os.path.dirname(__file__), "xgb_metrics.json")
 
@@ -141,6 +144,45 @@ class XGBThreatClassifier:
             "label": label,
         }
 
+    def _compute_sha256(self, file_path: str) -> str:
+        """
+        Compute the SHA-256 checksum of a file.
+        """
+        sha256 = hashlib.sha256()
+
+        with open(file_path, "rb") as f:
+            for chunk in iter(lambda: f.read(8192), b""):
+                sha256.update(chunk)
+
+        return sha256.hexdigest()
+    
+    def _write_checksum(self) -> None:
+        """
+        Generate and save the SHA-256 checksum
+        for the current model artifact.
+        """
+        checksum = self._compute_sha256(MODEL_PATH)
+
+        with open(CHECKSUM_PATH, "w") as f:
+            f.write(checksum)
+
+    def _verify_checksum(self) -> bool:
+        """
+        Verify that the model artifact matches
+        the expected SHA-256 checksum.
+        """
+        if not os.path.exists(CHECKSUM_PATH):
+            raise FileNotFoundError(
+                "Checksum file not found."
+            )
+
+        with open(CHECKSUM_PATH, "r") as f:
+            expected = f.read().strip()
+
+        actual = self._compute_sha256(MODEL_PATH)
+
+        return hmac.compare_digest(actual, expected)
+
     def train(self, data: list[dict[str, Any]]) -> dict[str, float]:
         from xgboost import XGBClassifier
         import numpy as np
@@ -183,6 +225,8 @@ class XGBThreatClassifier:
                 "label_encoders": self.label_encoders,
             }, f)
 
+        self._write_checksum()
+
         with open(FEATURES_PATH, "w") as f:
             json.dump({
                 "categorical_features": CATEGORICAL_FEATURES,
@@ -216,6 +260,11 @@ class XGBThreatClassifier:
     def load(self) -> bool:
         if os.path.exists(MODEL_PATH):
             try:
+                if not self._verify_checksum():
+                    raise ValueError(
+                        "Model integrity check failed. "
+                        "SHA-256 checksum mismatch."
+                    )
                 with open(MODEL_PATH, "rb") as f:
                     artifacts = pickle.load(f)
                 self.model = artifacts["model"]

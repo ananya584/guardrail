@@ -6,10 +6,12 @@ Trains on session feature vectors and scores new sessions for anomaly probabilit
 import json
 import os
 from typing import Any
+import logging
 
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "lstm_model.keras")
 SCALER_PATH = os.path.join(os.path.dirname(__file__), "feature_scaler.json")
 METRICS_PATH = os.path.join(os.path.dirname(__file__), "training_metrics.json")
+logger = logging.getLogger(__name__)
 
 FEATURE_COLS = [
     "request_rate",           # requests per minute
@@ -180,7 +182,7 @@ class LSTMAnomalyDetector:
             "epochs": 20,
             "val_accuracy": round(val_acc, 4),
             "val_auc": round(val_auc, 4),
-            "trained_at": dt.datetime.utcnow().isoformat() + "Z",
+            "trained_at": dt.datetime.now(dt.UTC).isoformat(),
         }
         with open(METRICS_PATH, "w") as f:
             json.dump(metrics, f)
@@ -231,63 +233,230 @@ class LSTMAnomalyDetector:
 
 def compute_features(session_data: dict) -> list[dict[str, float]]:
     """
-    Convert a raw session dict into a list of sequential feature vectors.
-    Each entry in the list represents a time-slice of session behavior.
+    Build a temporal feature sequence for the LSTM.
 
-    Session data includes: request_count, duration_min, pages_visited,
-    recent_actions, ip, is_vpn, mfa_verified, risk_score, etc.
+    Instead of returning a single feature vector,
+    generate one vector for each recent action so that the
+    LSTM receives an actual behavioural sequence.
     """
-    request_count = session_data.get("request_count", 0)
-    duration_min = max(session_data.get("duration_min", 1), 1)
+
+    np = np_module()
+
+    request_count = float(session_data.get("request_count", 0))
+    duration_min = max(float(session_data.get("duration_min", 1)), 1.0)
+
     pages = session_data.get("pages_visited", []) or []
     actions = session_data.get("recent_actions", []) or []
 
-    np = np_module()
-    request_rate = request_count / duration_min
-    page_diversity = len(set(pages))
-    action_frequency = len(actions) / duration_min if duration_min > 0 else 0
-
     import datetime
     now = datetime.datetime.now()
+
     hour_sin = np.sin(2 * np.pi * now.hour / 24)
     hour_cos = np.cos(2 * np.pi * now.hour / 24)
+
     day_sin = np.sin(2 * np.pi * now.weekday() / 7)
     day_cos = np.cos(2 * np.pi * now.weekday() / 7)
 
-    error_rate = 0.0
-    if actions:
-        errors = sum(1 for a in actions if isinstance(a, dict) and a.get("eventType") == "api_error")
-        error_rate = errors / len(actions)
+    geo_velocity = float(session_data.get("geo_velocity_kmh", 0))
+    is_vpn = 1.0 if session_data.get("is_vpn") else 0.0
+    is_new_ip = 1.0 if session_data.get("is_new_ip") else 0.0
+    mfa_status = 1.0 if session_data.get("mfa_verified") else 0.0
+    concurrent_sessions = float(session_data.get("concurrent_sessions", 0))
+    previous_risk = float(session_data.get("risk_score", 0))
+    tls_score = float(session_data.get("tls_version_score", 1.0))
 
-    return [{
-        "request_rate": request_rate,
-        "page_diversity": page_diversity,
-        "action_frequency": action_frequency,
-        "hour_of_day_sin": hour_sin,
-        "hour_of_day_cos": hour_cos,
-        "day_of_week_sin": day_sin,
-        "day_of_week_cos": day_cos,
-        "duration_min": duration_min,
-        "geo_velocity_kmh": float(session_data.get("geo_velocity_kmh", 0.0)),
-        "is_vpn": 1.0 if session_data.get("is_vpn") else 0.0,
-        "is_new_ip": 1.0 if session_data.get("is_new_ip") else 0.0,
-        "mfa_status": 1.0 if session_data.get("mfa_verified") else 0.0,
-        "error_rate": error_rate,
-        "concurrent_sessions": float(session_data.get("concurrent_sessions", 0)),
-        "risk_score_prev": float(session_data.get("risk_score", 0)),
-        "tls_version_score": float(session_data.get("tls_version_score", 1.0)),
-        "keystroke_pause_ms": float(session_data.get("keystroke_pause_ms", 0)),
-    }]
+    if not actions:
+        actions = [{}]
+
+    sequence = []
+    total_errors = 0
+
+    for index, action in enumerate(actions, start=1):
+
+        if action.get("eventType") == "api_error":
+            total_errors += 1
+
+        elapsed = max(duration_min * (index / len(actions)), 1.0)
+        request_rate = request_count / elapsed
+        action_frequency = index / elapsed
+        page_diversity = min(len(set(pages)), index)
+        error_rate = total_errors / index
+
+        feature_vector = {
+            "request_rate": request_rate,
+            "page_diversity": page_diversity,
+            "action_frequency": action_frequency,
+            "hour_of_day_sin": hour_sin,
+            "hour_of_day_cos": hour_cos,
+            "day_of_week_sin": day_sin,
+            "day_of_week_cos": day_cos,
+            "duration_min": elapsed,
+            "geo_velocity_kmh": geo_velocity,
+            "is_vpn": is_vpn,
+            "is_new_ip": is_new_ip,
+            "mfa_status": mfa_status,
+            "error_rate": error_rate,
+            "concurrent_sessions": concurrent_sessions,
+            "risk_score_prev": previous_risk,
+            "tls_version_score": tls_score,
+            "keystroke_pause_ms": float(
+                action.get(
+                    "keystroke_pause_ms",
+                    session_data.get("keystroke_pause_ms", 0),
+                )
+            ),
+        }
+        sequence.append(feature_vector)
+    return sequence
+
+import random
+
+def generate_session(
+    *,
+    anomaly: bool,
+    base_request_rate: float,
+    base_duration: float,
+    geo_velocity: float,
+    vpn: bool,
+    new_ip: bool,
+    mfa: bool,
+    previous_risk: float,
+):
+    events = []
+
+    total_errors = 0
+
+    for i in range(12):
+
+        request_rate = base_request_rate + random.uniform(-0.08, 0.08)
+        page_diversity = min(1.0, 0.25 + i * 0.03 + random.uniform(-0.02, 0.02))
+        action_frequency = min(1.0, 0.20 + i * 0.02 + random.uniform(-0.02, 0.02))
+
+        if anomaly:
+            if i >= 7:
+                request_rate *= 2.5
+                total_errors += 1
+
+        error_rate = total_errors / (i + 1)
+
+        events.append(
+            {
+                "request_rate": round(request_rate, 3),
+                "page_diversity": round(page_diversity, 3),
+                "action_frequency": round(action_frequency, 3),
+                "hour_of_day_sin": 0.0,
+                "hour_of_day_cos": 1.0,
+                "day_of_week_sin": 0.0,
+                "day_of_week_cos": 1.0,
+                "duration_min": base_duration + i,
+                "geo_velocity_kmh": geo_velocity,
+                "is_vpn": int(vpn),
+                "is_new_ip": int(new_ip),
+                "mfa_status": int(mfa),
+                "error_rate": round(error_rate, 3),
+                "concurrent_sessions": 1 if not anomaly else random.randint(3, 8),
+                "risk_score_prev": round(previous_risk + i * 0.01, 2),
+                "tls_version_score": 1.0 if not anomaly else 0.4,
+                "keystroke_pause_ms": (
+                    random.randint(90, 130)
+                    if not anomaly
+                    else random.randint(2, 30)
+                ),
+            }
+        )
+
+    return {
+        "events": events,
+        "is_anomaly": anomaly,
+    }
 
 
 SEED_SESSIONS = [
-    {"events": [{"request_rate": 0.5, "page_diversity": 0.3, "action_frequency": 0.2, "hour_of_day_sin": 0.0, "hour_of_day_cos": 1.0, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 10, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 100}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.6, "page_diversity": 0.4, "action_frequency": 0.3, "hour_of_day_sin": 0.3, "hour_of_day_cos": 0.95, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 15, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0, "tls_version_score": 1.0, "keystroke_pause_ms": 120}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.8, "page_diversity": 0.6, "action_frequency": 0.5, "hour_of_day_sin": 0.7, "hour_of_day_cos": 0.71, "day_of_week_sin": 0.2, "day_of_week_cos": 0.98, "duration_min": 30, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 1, "risk_score_prev": 0.1, "tls_version_score": 1.0, "keystroke_pause_ms": 90}], "is_anomaly": False},
-    {"events": [{"request_rate": 0.9, "page_diversity": 0.7, "action_frequency": 0.8, "hour_of_day_sin": 0.9, "hour_of_day_cos": 0.44, "day_of_week_sin": 0.3, "day_of_week_cos": 0.96, "duration_min": 60, "geo_velocity_kmh": 0, "is_vpn": 0, "is_new_ip": 0, "mfa_status": 1, "error_rate": 0, "concurrent_sessions": 2, "risk_score_prev": 0.2, "tls_version_score": 1.0, "keystroke_pause_ms": 110}], "is_anomaly": False},
-    {"events": [{"request_rate": 10, "page_diversity": 0.9, "action_frequency": 0.9, "hour_of_day_sin": 0.5, "hour_of_day_cos": 0.87, "day_of_week_sin": 0.0, "day_of_week_cos": 1.0, "duration_min": 5, "geo_velocity_kmh": 850, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.3, "concurrent_sessions": 5, "risk_score_prev": 0.8, "tls_version_score": 0.5, "keystroke_pause_ms": 5}], "is_anomaly": True},
-    {"events": [{"request_rate": 20, "page_diversity": 1.0, "action_frequency": 1.0, "hour_of_day_sin": 0.1, "hour_of_day_cos": 0.99, "day_of_week_sin": 0.9, "day_of_week_cos": 0.44, "duration_min": 2, "geo_velocity_kmh": 1200, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.5, "concurrent_sessions": 8, "risk_score_prev": 0.9, "tls_version_score": 0.3, "keystroke_pause_ms": 2}], "is_anomaly": True},
-    {"events": [{"request_rate": 15, "page_diversity": 0.8, "action_frequency": 0.7, "hour_of_day_sin": 0.8, "hour_of_day_cos": 0.6, "day_of_week_sin": 0.5, "day_of_week_cos": 0.87, "duration_min": 1, "geo_velocity_kmh": 2000, "is_vpn": 1, "is_new_ip": 1, "mfa_status": 0, "error_rate": 0.4, "concurrent_sessions": 6, "risk_score_prev": 0.7, "tls_version_score": 0.4, "keystroke_pause_ms": 1}], "is_anomaly": True},
+
+    # -----------------------
+    # NORMAL USERS (4)
+    # -----------------------
+
+    generate_session(
+        anomaly=False,
+        base_request_rate=0.50,
+        base_duration=10,
+        geo_velocity=0,
+        vpn=False,
+        new_ip=False,
+        mfa=True,
+        previous_risk=0.00,
+    ),
+
+    generate_session(
+        anomaly=False,
+        base_request_rate=0.70,
+        base_duration=20,
+        geo_velocity=12,
+        vpn=False,
+        new_ip=False,
+        mfa=True,
+        previous_risk=0.05,
+    ),
+
+    generate_session(
+        anomaly=False,
+        base_request_rate=0.90,
+        base_duration=15,
+        geo_velocity=35,
+        vpn=False,
+        new_ip=False,
+        mfa=True,
+        previous_risk=0.10,
+    ),
+
+    generate_session(
+        anomaly=False,
+        base_request_rate=1.20,
+        base_duration=25,
+        geo_velocity=18,
+        vpn=False,
+        new_ip=False,
+        mfa=True,
+        previous_risk=0.15,
+    ),
+
+    # -----------------------
+    # ANOMALIES (3)
+    # -----------------------
+
+    generate_session(
+        anomaly=True,
+        base_request_rate=5,
+        base_duration=5,
+        geo_velocity=950,
+        vpn=True,
+        new_ip=True,
+        mfa=False,
+        previous_risk=0.70,
+    ),
+
+    generate_session(
+        anomaly=True,
+        base_request_rate=10,
+        base_duration=3,
+        geo_velocity=1500,
+        vpn=True,
+        new_ip=True,
+        mfa=False,
+        previous_risk=0.82,
+    ),
+
+    generate_session(
+        anomaly=True,
+        base_request_rate=18,
+        base_duration=2,
+        geo_velocity=2200,
+        vpn=True,
+        new_ip=True,
+        mfa=False,
+        previous_risk=0.90,
+    ),
 ]
 
 
@@ -297,14 +466,17 @@ def initialize_detector() -> LSTMAnomalyDetector:
         return runtime_detector
 
     if allow_seed_bootstrap():
-        print("No pre-trained LSTM anomaly model found. Training on seed data...")
+        logger.info("No pre-trained LSTM anomaly model found. Training on seed data")
         try:
             result = runtime_detector.train(SEED_SESSIONS)
         except ModelNotReadyError as err:
             runtime_detector.ready = False
             runtime_detector.ready_reason = f"seed bootstrap failed: {err}"
             return runtime_detector
-        print(f"Seed training complete: {json.dumps(result, indent=2)}")
+        logger.info(
+            "Seed training complete: %s",
+            json.dumps(result, indent=2),
+        )
         return runtime_detector
 
     runtime_detector.ready = False
