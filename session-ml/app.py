@@ -33,6 +33,23 @@ from feedback import log_feedback, load_feedback, get_feedback_metrics
 from retrain import save_version, get_versions, evaluate_regression, rollback, list_model_history
 from drift import build_reference_distribution, update_current_distribution, compute_drift, get_drift_status
 
+from schemas import (
+    AnalyzeRequest,
+    TrainRequest,
+    AnalyzeXGBRequest,
+    TrainXGBRequest,
+    AnalyzeEnsembleRequest,
+    CostForecastPredictRequest,
+    CostForecastTrainRequest,
+    FeedbackRequest,
+    RetrainRequest,
+    RollbackRequest,
+    DriftSamplesRequest,
+    EnsembleCalibrationRequest,
+)
+
+from validation import validate_request
+
 app = Flask(__name__)
 
 class JsonFormatter(logging.Formatter):
@@ -177,12 +194,13 @@ def analyze():
     Output:
       { "score": 0.0234, "reasons": ["..."], "model": "default" }
     """
-    data = request.get_json(silent=True) or {}
-    session_id = data.get("session_id")
-    if session_id is None:
-        return jsonify({"error": "session_id required"}), 400
-
-    model_name = data.get("model", "default")
+    validated, error = validate_request(AnalyzeRequest)
+    if error:
+        return error
+    
+    data = validated.model_dump()
+    session_id = validated.session_id
+    model_name = validated.model
     mdl = SUPPORTED_MODELS.get(model_name, detector)
     if not mdl.get_boot_status()["ready"]:
         return jsonify({
@@ -254,7 +272,11 @@ def train():
         "model": "default"
       }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(TrainRequest)
+    if error:
+        return error
+
+    data = validated.model_dump()
     sessions = data.get("sessions", [])
     if not sessions:
         return jsonify({"error": "sessions array required"}), 400
@@ -312,7 +334,11 @@ COST_FORECAST_MODELS: dict[str, LSTMTimeSeriesForecaster] = {"default": cost_for
 @rate_limit
 @require_auth
 def cost_forecast_predict():
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(CostForecastPredictRequest)
+    if error:
+        return error
+
+    data = validated.model_dump()
     if not data.get("daily_records"):
         return jsonify({"error": "daily_records array required"}), 400
     mdl = COST_FORECAST_MODELS.get(data.get("model", "default"), cost_forecaster)
@@ -332,7 +358,12 @@ def cost_forecast_predict():
 @app.route("/api/cost-forecast/train", methods=["POST"])
 @require_auth_or_key
 def cost_forecast_train():
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(CostForecastTrainRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     series_list = data.get("series", [])
     if not series_list:
         return jsonify({"error": "series array required"}), 400
@@ -362,11 +393,7 @@ def cost_forecast_info():
         "activation": "linear (output), relu (hidden)",
     })
 
-
-
-
 # ── XGBoost Threat Classifier routes ──────────────────────────────────
-
 
 @app.route("/api/analyze-xgb", methods=["POST"])
 @rate_limit
@@ -388,7 +415,12 @@ def analyze_xgb():
             "status": xgb_classifier.get_boot_status(),
         }), 503
 
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(AnalyzeXGBRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     activity = data.get("activity", data)
     if not activity or not isinstance(activity, dict):
         return jsonify({"error": "activity object required"}), 400
@@ -420,7 +452,12 @@ def train_xgb():
     Output:
       { "trained": true, "samples": 42, "accuracy": 0.95, "auc": 0.98, ... }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(TrainXGBRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     samples = data.get("samples", [])
     if not samples:
         return jsonify({"error": "samples array required"}), 400
@@ -474,9 +511,7 @@ def xgb_metrics():
     """Return XGBoost training metrics."""
     return jsonify(xgb_classifier.get_metrics())
 
-
 # ── Ensemble Fusion routes ────────────────────────────────────────────
-
 
 @app.route("/api/analyze-ensemble", methods=["POST"])
 @rate_limit
@@ -504,7 +539,12 @@ def analyze_ensemble():
         "top_3_contributors": [["xgb", 0.16], ["lstm", 0.07], ["rule", 0.0]]
       }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(AnalyzeEnsembleRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     activity = data.get("activity", data)
     if not activity or not isinstance(activity, dict):
         return jsonify({"error": "activity object required"}), 400
@@ -585,7 +625,12 @@ def ensemble_calibrate():
     Output:
       { "calibrated": true, "weights": {...}, "auc": 0.97, "grid_steps": 66 }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(EnsembleCalibrationRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     samples = data.get("samples", [])
     if not samples:
         return jsonify({"error": "samples array required"}), 400
@@ -617,7 +662,12 @@ def submit_feedback():
     Output:
       { "id": "fb_...", "timestamp": "...", "logged": true }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(FeedbackRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     if "label" not in data:
         return jsonify({"error": "label required (FP/FN/TP/TN)"}), 400
     if data["label"] not in ("FP", "FN", "TP", "TN"):
@@ -663,7 +713,12 @@ def trigger_retrain():
         "evaluation": { "should_rollback": false, ... }
       }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(RetrainRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     model_type = data.get("model_type", "").strip().lower()
     if model_type not in ("xgb", "lstm"):
         return jsonify({"error": "model_type must be 'xgb' or 'lstm'"}), 400
@@ -757,7 +812,12 @@ def trigger_rollback():
     Output:
       { "rolled_back": true, "version": "v20241231_235959", "restored_files": [...] }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(RollbackRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     model_type = data.get("model_type", "").strip().lower()
     if model_type not in ("xgb", "lstm"):
         return jsonify({"error": "model_type must be 'xgb' or 'lstm'"}), 400
@@ -778,7 +838,12 @@ def set_drift_reference():
     Output:
       { "samples": 500, "features": { ... } }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(DriftSamplesRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     samples = data.get("samples", [])
     if not samples:
         return jsonify({"error": "samples array required"}), 400
@@ -799,7 +864,12 @@ def update_drift_current():
     Output:
       { "samples": 500, "features": { ... } }
     """
-    data = request.get_json(silent=True) or {}
+    validated, error = validate_request(DriftSamplesRequest)
+
+    if error:
+        return error
+
+    data = validated.model_dump()
     samples = data.get("samples", [])
     if not samples:
         return jsonify({"error": "samples array required"}), 400
